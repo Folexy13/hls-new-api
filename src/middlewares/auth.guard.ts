@@ -42,7 +42,6 @@ export class AuthGuard {
         next();
       } catch (error) {
         console.error('JWT Verification failed:', (error as Error).message);
-        console.error('Used Secret (first 4 chars):', config.jwtSecret.substring(0, 4));
         ResponseUtil.error(res, "Invalid token", 401);
         return;
       }

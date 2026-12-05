@@ -16,6 +16,7 @@ import { createContentRoutes } from './content.routes';
 import { createWhatsAppWebhookRoutes } from './whatsapp-webhook.routes';
 import { createOperationsRoutes } from './operations.routes';
 import { createSupportRoutes } from './support.routes';
+import { createAdminInboxRoutes } from './admin-inbox.routes';
 
 export const createRoutes = (container: Container): Router => {
   const router = Router();
@@ -55,6 +56,7 @@ export const createRoutes = (container: Container): Router => {
   router.use('/content', createContentRoutes(container));
   router.use('/operations', createOperationsRoutes(container));
   router.use('/support', createSupportRoutes(container));
+  router.use('/admin/whatsapp', createAdminInboxRoutes(container));
 
   return router;
 };

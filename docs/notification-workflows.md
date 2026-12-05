@@ -234,3 +234,176 @@ Frontend: run the local dev server on port 7001, then run
 `PLAYWRIGHT_MODULE` optionally points to an installed Playwright package and
 `TEST_BASE_URL` overrides the local frontend URL. All test provider/database/API
 calls are mocked; no live recipients or database records are changed.
+
+## Admin WhatsApp inbox
+
+The separate `admin` role owns `/admin/inbox`. Researchers/checkers do not inherit
+inbox permission. Every `/api/v2/admin/whatsapp/*` request checks the current
+database role, including media uploads and signed-link requests. Admins share
+conversation read cursors; assignments identify responsibility, not exclusive
+access. The normal sign-in page redirects admins to their inbox. Public signup
+cannot create admins, and admin login does not forward tokens to external callback URLs.
+
+### Deploy prerequisites
+
+1. Review and apply `20261121120000_add_admin_whatsapp_inbox` independently to
+   testing and production with `npx prisma migrate deploy`. It adds the enum role,
+   four inbox tables and played receipt timestamps. It creates no login account.
+2. Use Node.js 22 or newer. Deploy both API and frontend. The backend must have
+   FFmpeg, FFprobe and ClamAV `clamscan` installed and executable at runtime, with
+   current ClamAV signature databases. `ffmpeg-static` and `ffprobe-static` are
+   development dependencies for codec tests, not an automatic production install.
+   Provide sufficient scanner memory and temporary disk space for 100MB files.
+3. Create a **dedicated private S3 bucket** with all four Block Public Access
+   settings enabled. Do not reuse a public product-image bucket. The service
+   verifies those settings, uses AES256 server-side encryption and never sets a
+   public ACL. Provide the usual AWS SDK credentials/region. Required IAM access:
+   `s3:GetBucketPublicAccessBlock` on the bucket and `s3:GetObject`, `s3:PutObject`,
+   `s3:DeleteObject` on its `whatsapp/*` prefix. Add bucket lifecycle expiry for
+   orphaned quarantine objects after one day and clean objects after the chosen
+   retention period plus a safety margin; do not expire clean files earlier.
+4. Configure the values below. Missing storage/scanning/codec dependencies do not
+   disable text replies, but attachments remain unavailable until processing passes.
+5. Provision the first admin using the operator-only command below. No default
+   password, hidden public admin registration endpoint or automatic promotion exists.
+6. Keep the existing signed webhook, `messages` field subscription and WABA app
+   subscription enabled. Test a genuine inbound message and each media category
+   after deploying. No historical WhatsApp mobile-app conversations are imported.
+   The system-user token needs access to this WABA/phone asset,
+   `whatsapp_business_messaging` for sending, and `whatsapp_business_management`
+   for retrieving the approved template catalogue.
+
+Backend environment (never frontend):
+
+```ini
+WHATSAPP_PROVIDER=meta
+WHATSAPP_API_URL=https://graph.facebook.com/<supported-version>/<phone-number-id>/messages
+WHATSAPP_API_KEY=<system-user-token>
+WHATSAPP_PHONE_NUMBER_ID=<same-phone-number-id>
+WHATSAPP_BUSINESS_ACCOUNT_ID=<WABA-ID-for-approved-template-list>
+WHATSAPP_VERIFY_TOKEN=<existing-webhook-verify-token>
+META_APP_SECRET=<existing-app-secret>
+WHATSAPP_MEDIA_BUCKET=<dedicated-private-bucket>
+AWS_REGION=<bucket-region>
+AWS_ACCESS_KEY_ID=<restricted-service-identity>
+AWS_SECRET_ACCESS_KEY=<service-secret>
+WHATSAPP_CLAMSCAN_PATH=clamscan
+WHATSAPP_FFMPEG_PATH=ffmpeg
+WHATSAPP_FFPROBE_PATH=ffprobe
+WHATSAPP_CHAT_RETENTION_DAYS=90
+```
+
+The three executable paths can be absolute paths. ClamAV must be operational
+before enabling attachment use; an exit code of 1 rejects the file, while missing
+tools/signatures or scanner failures leave it quarantined and retry processing.
+Browser voice recording needs HTTPS (or localhost) and microphone permission.
+Deploying with a Node-only build command does not by itself install these OS tools.
+
+### Provision an admin
+
+Run from `api` with the **intended** `DATABASE_URL` selected. Set temporary operator
+environment variables `ADMIN_EMAIL`, `ADMIN_FIRST_NAME`, `ADMIN_LAST_NAME`,
+`ADMIN_BOOTSTRAP_PASSWORD` and `ADMIN_CREATE_CONFIRM_DATABASE` (the exact database
+name, such as `hls_test_db` or `hls_db`). The password must have at least 14
+characters, including uppercase, lowercase, a number and a symbol. Then run:
+
+```sh
+npm run admin:create
+```
+
+Clear those temporary variables afterward, and do not commit them or place
+bootstrap passwords in command arguments. Existing accounts are refused, not
+silently promoted or reset. The password is hashed with bcrypt cost 12; creation
+is audited. Admins sign in at `/auth/signin`. Review the environment's login-rate
+limiting and account security controls before exposing staff accounts publicly.
+
+### Messages and private media
+
+The inbox supports text, image, video, audio/voice, document, sticker, location and
+contact messages. Other incoming types are retained with an explicit placeholder;
+button/list responses and reactions retain their displayed value and reply context.
+Unrecognized payloads do not break the webhook. Meta message IDs deduplicate
+retries. Only the configured business phone is ingested. Customer phone matches
+link an HLS account only when unambiguous. Customer names and structured contact
+fields are rendered as text, never executable HTML.
+
+Media processing runs in the background, separate from webhook acknowledgement.
+Uploads first enter private quarantine; inbound media is retrieved server-side by
+Meta media ID. Download locations are restricted to Meta/CDN hosts without following
+redirects. Files are size-bounded, malware-scanned, identified from actual bytes
+and codec-checked. Provider SHA256 hashes are verified when supplied. Quarantined,
+rejected, failed and expired files cannot be downloaded or sent. Private access
+requires an admin and issues a 60-second signed URL; document responses force
+download rather than executing inline. Reopen a media attachment if its URL expires.
+
+| Category | Supported format / constraint |
+| --- | --- |
+| Image | JPEG/PNG, up to 5MB |
+| Video | MP4/3GP, H.264 video and AAC audio, up to 16MB |
+| Audio | AAC, AMR, MP3, M4A, mono OPUS-in-OGG, up to 16MB |
+| Voice recording | Browser recording converted server-side to mono OPUS OGG; max five minutes |
+| Document | TXT, PDF, DOC/DOCX, XLS/XLSX, PPT/PPTX, up to 100MB |
+| Sticker | WebP, 512x512, static up to 100KB or animated up to 500KB |
+
+Multiple selected files become separate WhatsApp messages with individual status.
+Captions are supported on images, videos and documents, up to 1024 characters.
+Audio and stickers do not accept captions. Read receipts include played voice
+status where Meta supplies it. Previews offer image enlargement, video/audio
+players and protected document downloads; document content is not embedded inline.
+All decoder/scanner programs must be kept patched by the deployment operator.
+
+### Queue, templates and administration
+
+Admin replies are persisted before dispatch. Request UUIDs prevent double-click
+and HTTP-retry duplicates. The worker rechecks the stored admin role, source phone,
+attachment availability, conversation status and 24-hour window immediately before
+sending. Rate-limit responses and pre-send failures have bounded retries. A network
+timeout/5xx after send start is **uncertain**, not automatically resent. A crashed
+send lease with a started provider request is also uncertain. Manual retry requires
+explicit duplicate-risk acknowledgement. Provider-accepted messages are not
+silently resent; a provider delivery failure is displayed separately. Exactly-once
+external sending cannot be guaranteed.
+
+The approved-template list comes from the configured WABA. It supports positional
+or named body/text-header variables, image/video/document headers, static buttons
+and dynamic website-button suffixes. Unsupported layouts are visibly disabled;
+authentication templates are not used as customer-support replies. A template is
+checked again at send time. Outside the ordinary 24-hour customer-message window,
+free-form replies and attachments are blocked; only the approved template's own
+header media can be sent. Outbound automation never opens the customer window.
+
+Future successful Cloud API notifications are recorded into the same conversation
+as automation. History recording failures are logged without undoing an accepted
+provider send; this does not reconstruct old or missing messages. Recognized incoming
+customer messages reopen resolved conversations; reactions and unknown message
+types do not reopen the free-form reply window. Assignment and resolution use optimistic
+versions to reject stale updates. The dashboard polls conversations every ten
+seconds and messages every five seconds, with paginated older history and media
+processing refreshes. History reads are audit-coalesced per admin/conversation over
+five minutes; sends, retries, assignment, resolution and media access are audited.
+
+An hourly retention task removes private media after the configured period,
+removes unlinked drafts after one day, clears expired message bodies, and removes
+inactive conversation identities once their stored files are gone. Audit entries
+expire after 180 days. Existing notification delivery receipts remain governed by
+their existing storage policy. Review retention and staff access policies before
+production use, especially for health-related customer content.
+
+### Verification
+
+Backend: add `tests/admin-inbox.test.cjs` to the test command above. It covers API
+authorization, incoming categories, deduplication, template structure, ownership,
+closed windows, send ambiguity, scanner failures, actual file signatures, private
+bucket enforcement and real FFmpeg/FFprobe voice/video codec checks. Codec tests
+use dev-only static binaries and generated sample media; the malware service is
+mocked, apart from checking missing-scanner rejection.
+
+Frontend: `node tests/admin-inbox.browser.cjs` with Playwright/Chrome. It covers
+desktop/mobile inbox interaction, quoted replies, failures/retries, image captions,
+recording workflow, contacts/locations, assignments, resolution and templates, plus
+denial for every non-admin application role. These tests mock API/provider/storage
+traffic and microphone capture. Live Meta delivery, real S3 IAM and real ClamAV
+signature scanning still require a deployment smoke test. Calling is not included.
+
+Reference: [Meta audio and voice-message requirements](https://developers.facebook.com/documentation/business-messaging/whatsapp/messages/audio-messages/),
+[Meta media retrieval](https://www.postman.com/meta/whatsapp-business-platform/request/ptjyi84/retrieve-media-url).

@@ -2,6 +2,7 @@ import axios from 'axios';
 import { PrismaClient } from '@prisma/client';
 import { inject, injectable } from 'inversify';
 import { config } from '../config/config';
+import { recordAutomatedMessage } from '../utilities/whatsapp-inbox.utility';
 
 interface NotificationResult {
   success: boolean;
@@ -88,6 +89,8 @@ export class NotificationService {
         template: payload.template?.name,
       });
       await this.recordAcceptedWhatsAppMessage(response.data, payload.to);
+      try { await recordAutomatedMessage(this.prisma, payload, String(response.data.messages[0].id)); }
+      catch { console.error('[WhatsAppInbox] Automated message history could not be saved; provider submission succeeded'); }
       return { success: true, payload: response.data };
     } catch (error: any) {
       console.error('[NotificationService] WhatsApp send failed', error?.message || error);
