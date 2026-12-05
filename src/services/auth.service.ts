@@ -4,7 +4,7 @@ import jwt from "jsonwebtoken";
 import { PrismaClient } from "@prisma/client";
 import { LoginUserDTO, RegisterUserDTO, RegisterBenfekDTO, RegisterUnreferredBenfekDTO } from "../DTOs/auth.dto";
 import AuthRepositoryImpl from "../repositories/auth.repo";
-import { ConflictError, UnauthorizedError, NotFoundError } from "../utilities/errors";
+import { ConflictError, UnauthorizedError, NotFoundError, ForbiddenError } from "../utilities/errors";
 import { config } from "../config/config";
 import { NotificationService } from "../services/notification.service";
 import { EmailService } from "./email.service";
@@ -66,6 +66,8 @@ export class AuthService {
   ) {}
 
   async register(data: RegisterUserDTO) {
+    if (!['benfek', 'principal', 'wholesaler', 'pharmacy', 'researcher'].includes(data.role))
+      throw new ForbiddenError('This role cannot be registered publicly');
     const email = normalizeEmail(data.email);
     const phone = normalizePhone(data.phone);
     const existingUser = await this.authRepository.findUserByEmail(email);

@@ -13,6 +13,7 @@ enum Role {
   pharmacy
   researcher
   wholesaler
+  admin
 }
 
 enum ResearcherType {
@@ -53,6 +54,11 @@ model User {
   notificationRemindersEnabled Boolean @default(false)
   notificationJobs NotificationJob[]
   invoices Invoice[]
+  whatsappConversations WhatsAppConversation[] @relation("WhatsAppCustomer")
+  whatsappAssignments WhatsAppConversation[] @relation("WhatsAppAssignee")
+  whatsappMessages WhatsAppMessage[] @relation("WhatsAppSender")
+  whatsappUploads WhatsAppAttachment[] @relation("WhatsAppUploader")
+  whatsappAuditEvents WhatsAppAudit[] @relation("WhatsAppActor")
   pharmacyRequest PharmacyRequest?
   profileImageUrl String?      @db.Text
   profession String?           @db.Text
@@ -194,6 +200,7 @@ model WhatsAppDelivery {
   deliveredAt       DateTime?
   readAt            DateTime?
   failedAt          DateTime?
+  playedAt          DateTime?
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt
 
@@ -606,5 +613,107 @@ model SupportReply {
   requestId String @unique @db.VarChar(64)
   message   String @db.Text
   createdAt DateTime @default(now())
+}
+
+model WhatsAppConversation {
+  id Int @id @default(autoincrement())
+  businessPhoneId String @db.VarChar(191)
+  waId String @db.VarChar(191)
+  customerName String? @db.VarChar(191)
+  userId Int?
+  user User? @relation("WhatsAppCustomer", fields: [userId], references: [id], onDelete: SetNull)
+  assignedToId Int?
+  assignedTo User? @relation("WhatsAppAssignee", fields: [assignedToId], references: [id], onDelete: SetNull)
+  status String @default("open") @db.VarChar(32)
+  lastInboundAt DateTime?
+  lastMessageAt DateTime @default(now())
+  lastReadMessageId Int @default(0)
+  version Int @default(1)
+  messages WhatsAppMessage[]
+  attachments WhatsAppAttachment[]
+  auditEvents WhatsAppAudit[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([businessPhoneId, waId])
+  @@index([status, lastMessageAt, id])
+  @@index([userId])
+}
+
+model WhatsAppMessage {
+  id Int @id @default(autoincrement())
+  conversationId Int
+  conversation WhatsAppConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  providerMessageId String? @unique @db.VarChar(191)
+  requestId String? @unique @db.VarChar(64)
+  requestHash String? @db.VarChar(64)
+  direction String @db.VarChar(16)
+  kind String @db.VarChar(32)
+  text String? @db.Text
+  payload Json
+  replyToProviderId String? @db.VarChar(191)
+  source String @default("admin") @db.VarChar(32)
+  senderId Int?
+  sender User? @relation("WhatsAppSender", fields: [senderId], references: [id], onDelete: SetNull)
+  status String @default("queued") @db.VarChar(32)
+  error String? @db.Text
+  attemptCount Int @default(0)
+  nextAttemptAt DateTime @default(now())
+  lockedAt DateTime?
+  claimToken String? @db.VarChar(64)
+  requestStartedAt DateTime?
+  attachments WhatsAppAttachment[]
+  occurredAt DateTime @default(now())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([conversationId, id])
+  @@index([status, nextAttemptAt])
+}
+
+model WhatsAppAttachment {
+  id String @id @db.VarChar(36)
+  conversationId Int
+  conversation WhatsAppConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  messageId Int?
+  message WhatsAppMessage? @relation(fields: [messageId], references: [id], onDelete: SetNull)
+  uploadedById Int?
+  uploadedBy User? @relation("WhatsAppUploader", fields: [uploadedById], references: [id], onDelete: SetNull)
+  kind String @db.VarChar(32)
+  filename String @db.VarChar(191)
+  mimeType String @db.VarChar(191)
+  byteSize Int?
+  sha256 String? @db.VarChar(64)
+  voice Boolean @default(false)
+  recording Boolean @default(false)
+  mediaId String? @db.VarChar(191)
+  storageKey String? @db.VarChar(191)
+  status String @default("pending") @db.VarChar(32)
+  error String? @db.Text
+  attemptCount Int @default(0)
+  nextAttemptAt DateTime @default(now())
+  claimToken String? @db.VarChar(64)
+  lockedAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([status, nextAttemptAt])
+  @@index([conversationId])
+  @@index([messageId])
+  @@index([createdAt])
+}
+
+model WhatsAppAudit {
+  id Int @id @default(autoincrement())
+  actorId Int?
+  actor User? @relation("WhatsAppActor", fields: [actorId], references: [id], onDelete: SetNull)
+  conversationId Int?
+  conversation WhatsAppConversation? @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+  action String @db.VarChar(64)
+  entityId String? @db.VarChar(191)
+  createdAt DateTime @default(now())
+
+  @@index([conversationId, createdAt])
+  @@index([createdAt])
 }
 
