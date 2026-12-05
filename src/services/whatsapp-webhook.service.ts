@@ -2,10 +2,12 @@ import crypto from 'crypto';
 import { inject, injectable } from 'inversify';
 import { PrismaClient } from '@prisma/client';
 import { config } from '../config/config';
+import { WhatsAppInboxService } from './whatsapp-inbox.service';
 
 @injectable()
 export class WhatsAppWebhookService {
-  constructor(@inject('PrismaClient') private prisma: PrismaClient) {}
+  constructor(@inject('PrismaClient') private prisma: PrismaClient,
+    @inject(WhatsAppInboxService) private inbox?: WhatsAppInboxService) {}
 
   verifySubscription(mode: unknown, token: unknown): boolean {
     return mode === 'subscribe' &&
@@ -44,6 +46,10 @@ export class WhatsAppWebhookService {
     for (const entry of payload.entry) {
       for (const change of entry?.changes || []) {
         if (change?.field !== 'messages') continue;
+        if (change?.value?.messages?.length) {
+          if (!this.inbox) throw new Error('WhatsApp inbox service is unavailable');
+          processed += await this.inbox.ingest(change.value);
+        }
 
         for (const statusEvent of change?.value?.statuses || []) {
           if (!statusEvent?.id || !statusEvent?.status) continue;
@@ -58,7 +64,7 @@ export class WhatsAppWebhookService {
 
   private async upsertStatus(event: any): Promise<void> {
     const status = String(event.status).toLowerCase();
-    if (!['sent', 'delivered', 'read', 'failed'].includes(status)) return;
+    if (!['sent', 'delivered', 'read', 'played', 'failed'].includes(status)) return;
     const eventTimestamp = this.parseTimestamp(event.timestamp);
     const error = Array.isArray(event.errors) ? event.errors[0] : undefined;
     const statusTimestamp: Record<string, Date | null | undefined> = {
@@ -66,6 +72,7 @@ export class WhatsAppWebhookService {
       deliveredAt: status === 'delivered' ? eventTimestamp : undefined,
       readAt: status === 'read' ? eventTimestamp : undefined,
       failedAt: status === 'failed' ? eventTimestamp : undefined,
+      playedAt: status === 'played' ? eventTimestamp : undefined,
     };
 
     const data = {
@@ -89,6 +96,7 @@ export class WhatsAppWebhookService {
     const allowed: Record<string, string[]> = {
       sent: ['accepted', 'sent'], failed: ['accepted', 'sent', 'failed'],
       delivered: ['accepted', 'sent', 'failed', 'delivered'], read: ['accepted', 'sent', 'failed', 'delivered', 'read'],
+      played: ['accepted', 'sent', 'failed', 'delivered', 'read', 'played'],
     };
     await this.prisma.whatsAppDelivery.updateMany({
       where: { providerMessageId: String(event.id), status: { in: allowed[status] },

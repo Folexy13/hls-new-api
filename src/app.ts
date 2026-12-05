@@ -12,6 +12,7 @@ import cron from "node-cron";
 import axios from "axios";
 import { EmailDeliveryService } from "./services/email-delivery.service";
 import { NotificationWorkflowService } from './services/notification-workflow.service';
+import { WhatsAppInboxWorker } from './services/whatsapp-inbox-worker.service';
 const PORT = process.env.PORT || 3000;
 const allowedOrigins =config.corsAllowedOrigins;
 const app = express();
@@ -118,6 +119,14 @@ app.listen(PORT, () => {
   });
 
   const workflows = container.get(NotificationWorkflowService);
+  const inboxWorker = container.get(WhatsAppInboxWorker);
+  cron.schedule('*/15 * * * * *', async () => {
+    await inboxWorker.processMessages().catch(() => console.error('[WhatsAppInbox] Message worker failed'));
+    await inboxWorker.processAttachments().catch(() => console.error('[WhatsAppInbox] Attachment worker failed'));
+  });
+  cron.schedule('25 * * * *', async () => {
+    await inboxWorker.retention().catch(() => console.error('[WhatsAppInbox] Retention processing failed'));
+  });
   cron.schedule('* * * * *', async () => {
     await workflows.processPending().catch(error => console.error('[Notifications] Worker failed', error?.message));
   });

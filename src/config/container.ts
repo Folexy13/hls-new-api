@@ -45,6 +45,10 @@ import { WhatsAppWebhookController } from '../controllers/whatsapp-webhook.contr
 import { NotificationWorkflowService } from '../services/notification-workflow.service';
 import { InvoiceService } from '../services/invoice.service';
 import { OperationsController } from '../controllers/operations.controller';
+import { WhatsAppCloudService } from '../services/whatsapp-cloud.service';
+import { WhatsAppMediaService } from '../services/whatsapp-media.service';
+import { WhatsAppInboxService } from '../services/whatsapp-inbox.service';
+import { WhatsAppInboxWorker } from '../services/whatsapp-inbox-worker.service';
 
 const container = new Container();
 
@@ -119,6 +123,10 @@ container.bind<WhatsAppWebhookService>(WhatsAppWebhookService).toSelf();
 container.bind<NotificationWorkflowService>(NotificationWorkflowService).toSelf();
 container.bind<InvoiceService>(InvoiceService).toSelf();
 container.bind<OperationsController>(OperationsController).toSelf();
+container.bind(WhatsAppCloudService).toSelf();
+container.bind(WhatsAppMediaService).toSelf();
+container.bind(WhatsAppInboxService).toSelf();
+container.bind(WhatsAppInboxWorker).toSelf();
 
 // Bind controllers
 container.bind<NutrientTypeController>(NutrientTypeController).toSelf();
