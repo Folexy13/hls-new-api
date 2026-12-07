@@ -1,3 +1,4 @@
+import { logError, logWarning } from '../utilities/safe-logger.utility';
 import { injectable } from "inversify";
 import { Resend } from "resend";
 import axios from "axios";
@@ -42,7 +43,7 @@ export class EmailService {
    * Sends an email, attempting Resend first, then falling back to other providers
    */
   async sendEmail(toEmail: string, subject: string, htmlBody: string): Promise<boolean> {
-    console.log(`[EmailService] Attempting to send email to ${toEmail}`);
+
 
     if (this.isDevelopment && this.smtpTransporter) {
       try {
@@ -52,10 +53,10 @@ export class EmailService {
           subject,
           html: htmlBody,
         });
-        console.log("[EmailService] Successfully sent via Gmail SMTP");
+
         return true;
       } catch (error) {
-        console.error("[EmailService] Failed to send via Gmail SMTP:", error);
+        logError("[EmailService] Failed to send via Gmail SMTP:", error);
       }
     }
     
@@ -69,34 +70,34 @@ export class EmailService {
       });
 
       if (response.data) {
-        console.log("[EmailService] Successfully sent via Resend", response.data.id);
+
         return true;
       }
       
-      console.warn("[EmailService] Resend returned no data but no error either. Falling back.");
+      logWarning("[EmailService] Resend returned no data but no error either. Falling back.");
     } catch (error) {
-      console.error("[EmailService] Failed to send via Resend:", error);
+      logError("[EmailService] Failed to send via Resend:", error);
     }
 
     // 2. Fallback to OneSignal
-    console.log("[EmailService] Falling back to OneSignal");
+
     if (await this.sendViaOneSignal(toEmail, subject, htmlBody)) {
       return true;
     }
 
     // 3. Fallback to Mailgun
-    console.log("[EmailService] Falling back to Mailgun");
+
     if (await this.sendViaMailgun(toEmail, subject, htmlBody)) {
       return true;
     }
 
-    console.error("[EmailService] All email providers failed.");
+    logError("[EmailService] All email providers failed.");
     return false;
   }
 
   private async sendViaOneSignal(toEmail: string, subject: string, htmlBody: string): Promise<boolean> {
     if (!this.ONE_SIGNAL_APP_ID || !this.ONE_SIGNAL_API_KEY) {
-      console.warn("OneSignal credentials missing, skipping OneSignal fallback.");
+      logWarning("OneSignal credentials missing, skipping OneSignal fallback.");
       return false;
     }
 
@@ -116,19 +117,19 @@ export class EmailService {
       });
 
       if (response.status === 200) {
-        console.log("[EmailService] Successfully sent via OneSignal");
+
         return true;
       }
       return false;
     } catch (error) {
-      console.error("Error sending OneSignal email:", error);
+      logError("Error sending OneSignal email:", error);
       return false;
     }
   }
 
   private async sendViaMailgun(toEmail: string, subject: string, htmlBody: string): Promise<boolean> {
     if (!this.MAILGUN_API_KEY || !this.MAILGUN_DOMAIN) {
-      console.warn("Mailgun credentials missing, skipping Mailgun fallback.");
+      logWarning("Mailgun credentials missing, skipping Mailgun fallback.");
       return false;
     }
 
@@ -153,12 +154,12 @@ export class EmailService {
       );
 
       if (response.status === 200) {
-        console.log("[EmailService] Successfully sent via Mailgun");
+
         return true;
       }
       return false;
     } catch (error) {
-      console.error("Error sending Mailgun email:", error);
+      logError("Error sending Mailgun email:", error);
       return false;
     }
   }

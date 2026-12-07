@@ -1,3 +1,4 @@
+import { logError } from '../utilities/safe-logger.utility';
 import axios from 'axios';
 import { PrismaClient } from '@prisma/client';
 import { inject, injectable } from 'inversify';
@@ -32,8 +33,6 @@ export class NotificationService {
   }
 
   private logStub(action: string, payload: any): Promise<NotificationResult> {
-    console.log(`\n[NotificationService][STUB] ${action}`);
-    console.log(JSON.stringify(payload, null, 2));
     return Promise.resolve({ success: false, stubbed: true, reason: 'Notification provider is not configured', payload });
   }
 
@@ -64,11 +63,7 @@ export class NotificationService {
             'Content-Type': 'application/x-www-form-urlencoded',
           },
         });
-        console.log('[NotificationService] WhatsApp sent', {
-          provider: this.whatsappProvider,
-          to: payload.To,
-          message: payload.Body,
-        });
+
         return { success: true, payload: response.data };
       }
 
@@ -82,18 +77,13 @@ export class NotificationService {
       if (this.isMetaProvider() && !response.data?.messages?.[0]?.id) {
         return { success: false, reason: 'Meta did not return a message identifier' };
       }
-      console.log('[NotificationService] WhatsApp sent', {
-        provider: this.whatsappProvider,
-        to: payload.to,
-        messageType: payload.type,
-        template: payload.template?.name,
-      });
+
       await this.recordAcceptedWhatsAppMessage(response.data, payload.to);
       try { await recordAutomatedMessage(this.prisma, payload, String(response.data.messages[0].id)); }
-      catch { console.error('[WhatsAppInbox] Automated message history could not be saved; provider submission succeeded'); }
+      catch { logError("[WhatsAppInbox] Automated message history could not be saved; provider submission succeeded"); }
       return { success: true, payload: response.data };
     } catch (error: any) {
-      console.error('[NotificationService] WhatsApp send failed', error?.message || error);
+      logError("[NotificationService] WhatsApp send failed", error?.message || error);
       return {
         success: false,
         reason: error?.message || 'WhatsApp request failed',
@@ -113,13 +103,10 @@ export class NotificationService {
           'Content-Type': 'application/json',
         },
       });
-      console.log('[NotificationService] Email sent', {
-        to: payload.to,
-        subject: payload.subject,
-      });
+
       return { success: true, payload: response.data };
     } catch (error: any) {
-      console.error('[NotificationService] Email send failed', error?.message || error);
+      logError("[NotificationService] Email send failed", error?.message || error);
       return { success: false, reason: error?.message || 'Email request failed' };
     }
   }
@@ -150,7 +137,7 @@ export class NotificationService {
       });
     } catch (error) {
       // Sending succeeded; delivery webhooks can still create this record later.
-      console.error('[NotificationService] Failed to record accepted WhatsApp message', error);
+      logError("[NotificationService] Failed to record accepted WhatsApp message", error);
     }
   }
 

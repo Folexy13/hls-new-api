@@ -1,3 +1,4 @@
+import { logError, logWarning } from '../utilities/safe-logger.utility';
 import axios from "axios";
 import { injectable } from "inversify";
 
@@ -9,7 +10,7 @@ export class OneSignalService {
 
   async sendEmail(toEmail: string, subject: string, bodyHtml: string): Promise<boolean> {
     if (!this.APP_ID || !this.REST_API_KEY) {
-      console.warn("OneSignal credentials missing, skipping email sending.");
+      logWarning("OneSignal credentials missing, skipping email sending.");
       return false;
     }
 
@@ -30,7 +31,7 @@ export class OneSignalService {
 
       return response.status === 200;
     } catch (error) {
-      console.error("Error sending OneSignal email:", error);
+      logError("Error sending OneSignal email:", error);
       return false;
     }
   }

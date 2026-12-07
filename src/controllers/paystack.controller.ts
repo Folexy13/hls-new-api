@@ -1,3 +1,4 @@
+import { logError } from '../utilities/safe-logger.utility';
 import { inject, injectable } from 'inversify';
 import { Response } from 'express';
 import { Prisma, PrismaClient } from '@prisma/client';
@@ -350,7 +351,7 @@ export class PaystackController extends BaseController {
                 { label: 'Principal Share', value: principalCredit ? `NGN ${principalCredit.principalShare}` : 'N/A' },
                 { label: 'Supplements', value: principalCredit?.supplement || 'N/A' },
               ]
-            ).catch(console.error);
+            ).catch((error: unknown) => logError('Background operation failed', error));
           }
 
           await this.emailService.notifyAdmin(
@@ -369,7 +370,7 @@ export class PaystackController extends BaseController {
               { label: 'Principal Email', value: principal?.email || 'N/A' },
               { label: 'Principal Share', value: principalCredit ? `NGN ${principalCredit.principalShare}` : 'N/A' },
             ]
-          ).catch(console.error);
+          ).catch((error: unknown) => logError('Background operation failed', error));
         }
 
       } else {
@@ -382,7 +383,7 @@ export class PaystackController extends BaseController {
         }
       }
     } catch (error) {
-      console.error('[Payment] Post-settlement notification failed', error instanceof Error ? error.message : 'Unknown error');
+      logError("[Payment] Post-settlement notification failed", error instanceof Error ? error.message : 'Unknown error');
     }
     return result;
   }
@@ -511,7 +512,7 @@ export class PaystackController extends BaseController {
         orderNumber: (order as any).orderNumber,
       });
     } catch (error: any) {
-      console.error('Checkout error:', error);
+      logError("Checkout error:", error);
       return ResponseUtil.error(res, 'Unable to start checkout right now. Please try again shortly.', 500, error);
     }
   };
@@ -633,7 +634,7 @@ export class PaystackController extends BaseController {
         packName: pack.packName,
       });
     } catch (error: any) {
-      console.error('Pack checkout error:', error);
+      logError("Pack checkout error:", error);
       return ResponseUtil.error(res, 'Unable to start pack checkout right now. Please try again shortly.', 500, error);
     }
   };
@@ -680,7 +681,7 @@ export class PaystackController extends BaseController {
       }
 
     } catch (error: any) {
-      console.error('Verification error:', error);
+      logError("Verification error:", error);
       return ResponseUtil.error(res, error?.message || 'Unable to verify payment right now. Please try again shortly.', error?.statusCode || 500, error);
     }
   };
@@ -696,7 +697,7 @@ export class PaystackController extends BaseController {
         return res.status(400).send('No body');
       }
 
-      console.log('Received Paystack Webhook:', event.event);
+
 
       if (event.event === 'charge.success') {
         const reference = event.data?.reference;
@@ -762,7 +763,7 @@ export class PaystackController extends BaseController {
 
       return res.status(200).send('OK');
     } catch (error) {
-      console.error('Paystack webhook error:', error);
+      logError("Paystack webhook error:", error);
       return res.status(500).send('Internal Server Error');
     }
   };

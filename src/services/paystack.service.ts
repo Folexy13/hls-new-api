@@ -1,3 +1,4 @@
+import { logError } from '../utilities/safe-logger.utility';
 import axios from 'axios';
 
 const PAYSTACK_SECRET_KEY = process.env.PAYSTACK_SECRET_KEY;
@@ -149,7 +150,7 @@ export class PaystackService {
       );
 
       if (!response.data?.data?.account_name) {
-        console.error('[Paystack account resolve] Missing account name in response', {
+        logError("[Paystack account resolve] Missing account name in response", {
           bankName,
           bankCode: resolvedBankCode,
           accountNumber,
@@ -160,7 +161,7 @@ export class PaystackService {
 
       return response.data.data.account_name;
     } catch (error: any) {
-      console.error('[Paystack account resolve] Backend lookup failed', {
+      logError("[Paystack account resolve] Backend lookup failed", {
         bankName,
         bankCode: resolvedBankCode,
         accountNumber,

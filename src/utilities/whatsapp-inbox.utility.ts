@@ -3,17 +3,27 @@ import { config } from '../config/config';
 import { AppError } from './errors';
 
 export const MEDIA_KINDS = ['image', 'video', 'audio', 'document', 'sticker'];
+export const WHATSAPP_CONFIGURATION_ERRORS: Record<string, string> = {
+  WHATSAPP_API_URL_INVALID: 'WhatsApp messaging is unavailable. Configure WHATSAPP_API_URL on this backend with a valid Meta messages endpoint.',
+  WHATSAPP_API_KEY_MISSING: 'WhatsApp messaging is unavailable. Configure WHATSAPP_API_KEY on this backend.',
+  WHATSAPP_PROVIDER_INVALID: 'WhatsApp messaging is unavailable. Set WHATSAPP_PROVIDER to meta on this backend.',
+  WHATSAPP_PHONE_ID_MISMATCH: 'WhatsApp messaging is unavailable. WHATSAPP_PHONE_NUMBER_ID must match the phone ID in WHATSAPP_API_URL on this backend.',
+  WHATSAPP_WABA_ID_MISSING: 'WhatsApp templates are unavailable. Configure WHATSAPP_BUSINESS_ACCOUNT_ID on this backend.',
+};
 export const withinWindow = (lastInboundAt: Date | null, now = new Date()) => Boolean(lastInboundAt
   && lastInboundAt.getTime() <= now.getTime() && now.getTime() - lastInboundAt.getTime() < 86400000);
 
 export function graphConfig() {
   let url: URL;
-  try { url = new URL(config.whatsapp.apiUrl); } catch { throw new AppError('Configure WHATSAPP_API_URL for Cloud API', 503); }
+  try { url = new URL(config.whatsapp.apiUrl); } catch { throw new AppError('Configure WHATSAPP_API_URL for Cloud API', 503, 'WHATSAPP_API_URL_INVALID'); }
   const match = url.pathname.match(/^\/(v\d+\.\d+)\/(\d+)\/messages\/?$/);
-  if (url.protocol !== 'https:' || url.hostname !== 'graph.facebook.com' || !match || !config.whatsapp.apiKey
-    || !['meta', 'whatsappcloudapi', 'whatsapp'].includes(config.whatsapp.provider.toLowerCase()))
-    throw new AppError('Valid Meta Cloud API configuration is required', 503);
-  if (config.whatsapp.phoneNumberId && config.whatsapp.phoneNumberId !== match[2]) throw new AppError('WhatsApp phone number configuration does not match', 503);
+  if (url.protocol !== 'https:' || url.hostname !== 'graph.facebook.com' || !match || url.username || url.password
+    || (url.port && url.port !== '443') || url.search || url.hash)
+    throw new AppError('Valid Meta Cloud API configuration is required', 503, 'WHATSAPP_API_URL_INVALID');
+  if (!config.whatsapp.apiKey) throw new AppError('Configure WHATSAPP_API_KEY for Cloud API', 503, 'WHATSAPP_API_KEY_MISSING');
+  if (!['meta', 'whatsappcloudapi', 'whatsapp'].includes(config.whatsapp.provider.toLowerCase()))
+    throw new AppError('Valid Meta Cloud API provider is required', 503, 'WHATSAPP_PROVIDER_INVALID');
+  if (config.whatsapp.phoneNumberId && config.whatsapp.phoneNumberId !== match[2]) throw new AppError('WhatsApp phone number configuration does not match', 503, 'WHATSAPP_PHONE_ID_MISMATCH');
   return { base: `https://graph.facebook.com/${match[1]}`, phoneId: match[2], headers: { Authorization: `Bearer ${config.whatsapp.apiKey}` } };
 }
 
