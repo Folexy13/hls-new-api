@@ -2,6 +2,8 @@ import { logError } from './utilities/safe-logger.utility';
 import 'dotenv/config';
 import "reflect-metadata";
 import express from "express";
+import { config } from "./config/config";
+import morgan from "morgan";
 import swaggerJSDoc from "swagger-jsdoc";
 import swaggerUi from "swagger-ui-express";
 import { container } from "./config/container";
@@ -13,8 +15,10 @@ import { EmailDeliveryService } from "./services/email-delivery.service";
 import { NotificationWorkflowService } from './services/notification-workflow.service';
 import { WhatsAppInboxWorker } from './services/whatsapp-inbox-worker.service';
 const PORT = process.env.PORT || 3000;
-
+const allowedOrigins =config.corsAllowedOrigins;
 const app = express();
+
+
 
 // Middleware
 app.use(express.json({
