@@ -197,8 +197,8 @@ export class SupplementController extends BaseController {
       const isPrincipal = role === 'principal';
       const filterUserId = isPrincipal ? req.user.id : undefined;
       
-      console.log('Supplement list filter debug:', { role, isPrincipal, userId: req.user.id, filterUserId });
       
+
       const { supplements, total } = await this.supplementService.findAll(pageNum, limitNum, filterUserId);
       
       return ResponseUtil.success(res, { 

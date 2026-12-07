@@ -9,7 +9,8 @@ import { AuthGuard } from '../middlewares/auth.guard';
 import { AuthenticatedRequest } from '../types/auth.types';
 import { ResponseUtil } from '../utilities/response.utility';
 import { AppError } from '../utilities/errors';
-import { graphConfig } from '../utilities/whatsapp-inbox.utility';
+import { graphConfig, WHATSAPP_CONFIGURATION_ERRORS } from '../utilities/whatsapp-inbox.utility';
+import { logError } from '../utilities/safe-logger.utility';
 import { WhatsAppInboxService } from '../services/whatsapp-inbox.service';
 import { config } from '../config/config';
 
@@ -21,6 +22,10 @@ export function createAdminInboxRoutes(container: Container) {
     res.setHeader('Cache-Control', 'no-store'); res.setHeader('Referrer-Policy', 'no-referrer');
     try { await fn(req, res); } catch (error) {
       if (error instanceof ZodError) return ResponseUtil.error(res, 'Invalid inbox request', 400);
+      if (error instanceof AppError && Object.prototype.hasOwnProperty.call(WHATSAPP_CONFIGURATION_ERRORS, error.code)) {
+        logError('Admin inbox configuration invalid', error);
+        return res.status(503).json({ success: false, message: WHATSAPP_CONFIGURATION_ERRORS[error.code], error: { code: error.code } });
+      }
       next(error);
     }
   };

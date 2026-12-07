@@ -407,3 +407,26 @@ signature scanning still require a deployment smoke test. Calling is not include
 
 Reference: [Meta audio and voice-message requirements](https://developers.facebook.com/documentation/business-messaging/whatsapp/messages/audio-messages/),
 [Meta media retrieval](https://www.postman.com/meta/whatsapp-business-platform/request/ptjyi84/retrieve-media-url).
+
+### Configuration failures and logging
+
+If admin authentication/access works but conversation listing returns HTTP 503,
+check the environment of the API service that the browser is actually calling.
+Listing validates the Cloud API configuration before querying conversations; it
+does not call Meta or require S3, ClamAV, FFmpeg or FFprobe. Confirm
+`WHATSAPP_PROVIDER=meta`, a valid `WHATSAPP_API_URL`, a nonempty `WHATSAPP_API_KEY`,
+and a matching `WHATSAPP_PHONE_NUMBER_ID`. Template retrieval additionally needs
+`WHATSAPP_BUSINESS_ACCOUNT_ID`. Testing and production have separate environments.
+
+Authenticated inbox requests return specific `WHATSAPP_*` configuration codes
+with fixed setup messages, never configured values. Other 503 errors use
+`SERVICE_UNAVAILABLE`. The inbox backs off failed list requests and allows manual
+refresh. Authentication failure remains distinct from configuration failure.
+
+Application source has no console logging. Frontend errors remain in existing
+on-screen feedback rather than dumping Axios objects. Backend error reporting uses
+`safe-logger.utility.ts`, which emits fixed event labels and allowlisted error
+codes/names/statuses only; messages, stacks, request URLs, headers, tokens, payloads
+and customer records are not serialized. Raw request/route logging is disabled.
+Operator CLI commands and tests retain their explicit command output. Browser
+DevTools may still report failed network requests independently of app logging.

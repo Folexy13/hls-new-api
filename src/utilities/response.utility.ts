@@ -1,3 +1,4 @@
+import { logError } from './safe-logger.utility';
 import { Response, Request, NextFunction } from 'express';
 import { ZodError } from 'zod';
 import { AuthenticatedRequest } from '../types/auth.types';
@@ -180,14 +181,7 @@ export class ResponseUtil {
   private static logInternalError(message: string, statusCode: number, error?: any): void {
     if (!error || statusCode < 500) return;
 
-    console.error('[API Error]', {
-      statusCode,
-      responseMessage: message,
-      errorName: error?.name,
-      errorCode: error?.code,
-      errorMessage: error instanceof Error ? error.message : error,
-      stack: error instanceof Error ? error.stack : undefined
-    });
+    logError('API request failed', { statusCode }, error);
   }
 
   private static getErrorCode(statusCode: number): string {
@@ -199,7 +193,8 @@ export class ResponseUtil {
       409: 'CONFLICT',
       422: 'VALIDATION_ERROR',
       429: 'TOO_MANY_REQUESTS',
-      500: 'INTERNAL_SERVER_ERROR'
+      500: 'INTERNAL_SERVER_ERROR',
+      503: 'SERVICE_UNAVAILABLE'
     };
 
     return errorCodes[statusCode] || 'UNKNOWN_ERROR';

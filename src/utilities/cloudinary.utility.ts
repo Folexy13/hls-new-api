@@ -3,10 +3,7 @@ import { Readable } from 'stream';
 import { config } from '../config/config';
 
 // Configure Cloudinary
-console.log('Configuring Cloudinary with:', {
-  cloud_name: config.cloudinary.cloudName,
-  api_key: config.cloudinary.apiKey ? '***' + config.cloudinary.apiKey.slice(-4) : 'MISSING',
-});
+
 
 cloudinary.config({
   cloud_name: config.cloudinary.cloudName,

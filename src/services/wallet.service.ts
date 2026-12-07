@@ -1,3 +1,4 @@
+import { logError } from '../utilities/safe-logger.utility';
 import { injectable, inject } from 'inversify';
 import { WalletRepository } from '../repositories/wallet.repository';
 import { WithdrawalRepository } from '../repositories/withdrawal.repository';
@@ -126,7 +127,7 @@ export class WalletService {
           { label: "Bank Account", value: data.accountNumber },
           { label: "Bank Name", value: data.bankName || 'N/A' },
         ]
-      ).catch(console.error);
+      ).catch((error: unknown) => logError('Background operation failed', error));
     }
 
     // Debit wallet
@@ -159,7 +160,7 @@ export class WalletService {
         transferRecipientCode: recipientCode,
       } as any);
     } catch (error: any) {
-      console.error('Withdrawal processing error details:', error?.response?.data || error);
+      logError("Withdrawal processing error details:", error?.response?.data || error);
       await this.creditWallet(walletId, data.amount);
       await this.withdrawalRepository.update(withdrawal.id, {
         status: 'failed' as any,

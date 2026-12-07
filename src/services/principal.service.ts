@@ -1,3 +1,4 @@
+import { logError } from '../utilities/safe-logger.utility';
 import { inject, injectable } from 'inversify';
 import bcrypt from 'bcrypt';
 import { PrismaClient } from '@prisma/client';
@@ -84,12 +85,12 @@ export class PrincipalService {
         { label: 'License number', value: user.licenseNumber },
         { label: 'Preferred payment method', value: user.preferredPaymentMethod },
       ]
-    ).catch(console.error);
+    ).catch((error: unknown) => logError('Background operation failed', error));
 
     await this.emailService.sendPrincipalWelcomeEmail(
       user.email,
       `${user.firstName || ''} ${user.lastName || ''}`.trim()
-    ).catch(console.error);
+    ).catch((error: unknown) => logError('Background operation failed', error));
 
     const { password, ...userWithoutPassword } = user;
     return userWithoutPassword;

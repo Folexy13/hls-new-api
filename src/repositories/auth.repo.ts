@@ -114,7 +114,7 @@ export default class AuthRepositoryImpl implements AuthRepository {
       });
     } catch (error) {
       // Token might already be deleted, ignore the error
-      console.log('Token already invalidated or not found');
+
     }
   }
 }

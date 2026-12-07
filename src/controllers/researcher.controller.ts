@@ -1,3 +1,4 @@
+import { logError } from '../utilities/safe-logger.utility';
 import { Response } from 'express';
 import { injectable, inject } from 'inversify';
 import { PrismaClient } from '@prisma/client';
@@ -515,7 +516,7 @@ export class ResearcherController {
             );
           }
         } catch (error) {
-          console.error('[Pack dispatch] Checker notification failed', error instanceof Error ? error.message : 'Unknown error');
+          logError("[Pack dispatch] Checker notification failed", error instanceof Error ? error.message : 'Unknown error');
         }
 
         await this.notificationService.sendPackAvailableMessage({
