@@ -1,3 +1,4 @@
+import { logError } from '../utilities/safe-logger.utility';
 import { Request, RequestHandler, Response } from 'express';
 import { injectable, inject } from 'inversify';
 import { BaseController } from './base.controller';
@@ -439,7 +440,7 @@ export class QuizCodeController extends BaseController {
           await this.notificationService.sendAssessmentCompletedMessage({
             email: benfek.email,
             benfekName: benfek.firstName || data.basics.nickname || 'Benfek'
-          }).catch(error => console.error('[QuizCodeController] Assessment notification failed', error));
+          }).catch(error => logError("[QuizCodeController] Assessment notification failed", error));
         }
       }
 
@@ -465,7 +466,7 @@ export class QuizCodeController extends BaseController {
           { label: 'Principal Email', value: principal?.email },
           { label: 'Completed At', value: new Date().toISOString() },
         ]
-      ).catch(console.error);
+      ).catch((error: unknown) => logError('Background operation failed', error));
 
       ResponseUtil.success(res, { quizCode: updated }, 'Quiz completed successfully');
     } catch (error: any) {

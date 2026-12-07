@@ -42,7 +42,7 @@ export class WhatsAppCloudService {
   }
 
   async templates() {
-    if (!/^\d+$/.test(config.whatsapp.businessAccountId)) throw new AppError('Configure WHATSAPP_BUSINESS_ACCOUNT_ID for templates', 503);
+    if (!/^\d+$/.test(config.whatsapp.businessAccountId)) throw new AppError('Configure WHATSAPP_BUSINESS_ACCOUNT_ID for templates', 503, 'WHATSAPP_WABA_ID_MISSING');
     const graph = graphConfig();
     const items: any[] = []; let after: string | undefined;
     for (let page = 0; page < 10; page++) {

@@ -1,3 +1,4 @@
+import { logError, logWarning } from '../utilities/safe-logger.utility';
 import { injectable, inject } from "inversify";
 import bcrypt from "bcrypt";
 import jwt from "jsonwebtoken";
@@ -100,12 +101,12 @@ export class AuthService {
           { label: "Phone", value: user.phone },
           { label: "Role", value: user.role }
         ]
-      ).catch(console.error);
+      ).catch((error: unknown) => logError('Background operation failed', error));
 
       await this.emailService.sendPrincipalWelcomeEmail(
         user.email,
         `${user.firstName || ''} ${user.lastName || ''}`.trim()
-      ).catch(console.error);
+      ).catch((error: unknown) => logError('Background operation failed', error));
     }
 
     return this.createAuthResponse(user);
@@ -130,7 +131,7 @@ export class AuthService {
         email: user.email,
         phone: user.phone,
       }).catch((error) => {
-        console.error("Failed to auto-link benfek quiz code on login:", error);
+        logError("Failed to auto-link benfek quiz code on login:", error);
       });
     }
 
@@ -138,13 +139,13 @@ export class AuthService {
   }
 
   async refreshToken(refreshToken: string) {
-    console.log('Attempting to refresh token:', refreshToken.substring(0, 10) + '...');
+
     const user = await this.authRepository.findUserByRefreshToken(refreshToken);
     if (!user) {
-      console.warn('Refresh token not found in database');
+      logWarning("Refresh token not found in database");
       throw new UnauthorizedError("Invalid refresh token");
     }
-    console.log('Refresh token valid for user:', user.id);
+
 
     const newAccessToken = this.generateAccessToken(user);
     const newRefreshToken = this.generateRefreshToken(user);
@@ -256,7 +257,7 @@ export class AuthService {
         { label: "Name", value: `${user.firstName || ''} ${user.lastName || ''}`.trim() || 'N/A' },
         { label: "Role", value: user.role }
       ]
-    ).catch(console.error);
+    ).catch((error: unknown) => logError('Background operation failed', error));
 
     const emailDelivery = await this.emailDeliveryService.sendBenfekWelcome(user);
     return { ...(await this.createAuthResponse(user)), emailDelivery };
@@ -343,7 +344,7 @@ export class AuthService {
         await this.notificationService.sendAssessmentCompletedMessage({
           email: user.email,
           benfekName: user.firstName || linkedQuizCode.benfekName,
-        }).catch(error => console.error('[AuthService] Assessment notification failed', error));
+        }).catch(error => logError("[AuthService] Assessment notification failed", error));
       }
     } else {
       operationalQuizCode = await ensureOperationalQuizCodeForBenfek(this.prisma, {
@@ -355,7 +356,7 @@ export class AuthService {
       });
     }
 
-    await this.workflows.syncPharmacySelection(user.id).catch(error => console.error('[Pharmacy] Selection notification failed', error?.message));
+    await this.workflows.syncPharmacySelection(user.id).catch(error => logError("[Pharmacy] Selection notification failed", error?.message));
 
     // Notify admin
     await this.emailService.notifyAdmin(
@@ -370,7 +371,7 @@ export class AuthService {
         { label: "Registration Type", value: data.quizCode ? "Referred" : "Unreferred" },
         { label: "Principal Email", value: linkedQuizCode?.creator?.email || 'N/A' },
       ]
-    ).catch(console.error);
+    ).catch((error: unknown) => logError('Background operation failed', error));
 
     if (data.quizCode && linkedQuizCode?.creator?.email) {
       await this.emailService.notifyRecipient(
@@ -385,7 +386,7 @@ export class AuthService {
           { label: "Principal", value: `${linkedQuizCode.creator.firstName || ''} ${linkedQuizCode.creator.lastName || ''}`.trim() || linkedQuizCode.creator.email },
           { label: "Registered At", value: new Date().toISOString() },
         ]
-      ).catch(console.error);
+      ).catch((error: unknown) => logError('Background operation failed', error));
     }
 
     const emailDelivery = await this.emailDeliveryService.sendBenfekWelcome(user);

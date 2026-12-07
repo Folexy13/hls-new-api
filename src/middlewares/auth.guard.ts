@@ -1,3 +1,4 @@
+import { logError } from '../utilities/safe-logger.utility';
 import { Request, Response, NextFunction } from "express";
 import { injectable } from "inversify";
 import { verify } from "jsonwebtoken";
@@ -31,7 +32,7 @@ export class AuthGuard {
           email: string;
           researcherType?: string | null;
         };
-        console.log('Token verified successfully for user:', decoded.userId);
+
         (req as AuthenticatedRequest).user = {
           id: decoded.userId,
           role: decoded.role as Role,
@@ -41,7 +42,7 @@ export class AuthGuard {
 
         next();
       } catch (error) {
-        console.error('JWT Verification failed:', (error as Error).message);
+        logError("JWT Verification failed:", (error as Error).message);
         ResponseUtil.error(res, "Invalid token", 401);
         return;
       }

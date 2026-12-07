@@ -1,3 +1,4 @@
+import { logError } from '../utilities/safe-logger.utility';
 import { Response } from 'express';
 import { injectable, inject } from 'inversify';
 import { PrismaClient } from '@prisma/client';
@@ -795,7 +796,7 @@ export class BenfekController {
         }
       }
 
-      await this.workflows.syncPharmacySelection(userId).catch(error => console.error('[Pharmacy] Selection notification failed', error?.message));
+      await this.workflows.syncPharmacySelection(userId).catch(error => logError("[Pharmacy] Selection notification failed", error?.message));
       const profile = await this.buildProfile(userId);
       return ResponseUtil.success(res, { profile }, 'Benfek profile updated');
     } catch (error) {
@@ -1100,7 +1101,7 @@ export class BenfekController {
           { label: "Subject", value: data.subject },
           { label: "Message", value: data.message }
         ]
-      ).catch(console.error);
+      ).catch((error: unknown) => logError('Background operation failed', error));
 
       return ResponseUtil.success(
         res,

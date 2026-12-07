@@ -121,6 +121,24 @@ test('inbox router requires authentication and database authorization on every r
   } finally { await new Promise(resolve => server.close(resolve)); }
 });
 
+test('only authenticated admins receive safe actionable inbox configuration errors', async () => {
+  const h = harness(), guard = new AuthGuard(), previous = config.whatsapp.provider;
+  const app = express(); app.use(express.json());
+  app.use('/api', createAdminInboxRoutes({ get: type => type === AuthGuard ? guard : h.inbox }));
+  const server = app.listen(0, '127.0.0.1'); await new Promise(resolve => server.once('listening', resolve));
+  try {
+    config.whatsapp.provider = 'twilio';
+    const url = `http://127.0.0.1:${server.address().port}/api/conversations`;
+    const denied = await fetch(url); assert.equal(denied.status, 401);
+    assert.ok(!JSON.stringify(await denied.json()).includes('WHATSAPP_PROVIDER'));
+    const token = jwt.sign({ userId: 1, role: 'admin' }, config.jwtSecret);
+    const response = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+    const body = await response.json(); assert.equal(response.status, 503);
+    assert.equal(body.error.code, 'WHATSAPP_PROVIDER_INVALID'); assert.match(body.message, /WHATSAPP_PROVIDER/);
+    assert.ok(!JSON.stringify(body).includes(config.whatsapp.apiKey));
+  } finally { config.whatsapp.provider = previous; await new Promise(resolve => server.close(resolve)); }
+});
+
 test('signed webhook ingestion persists every supported media type, contacts, locations and unsupported placeholders without duplicates', async () => {
   const h = harness();
   const messages = ['image', 'video', 'audio', 'document', 'sticker', 'contacts', 'location', 'unknown', 'text', 'reaction', 'interactive'].map((type, index) => ({

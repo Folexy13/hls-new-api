@@ -1,3 +1,4 @@
+import { logError } from './safe-logger.utility';
 import axios, { AxiosInstance } from "axios";
 import crypto from "crypto";
 import { z } from "zod";
@@ -194,7 +195,7 @@ export class PaystackService {
 
       return hash === signature;
     } catch (error) {
-      console.error("Webhook signature verification failed:", error);
+      logError("Webhook signature verification failed:", error);
       return false;
     }
   }
@@ -226,7 +227,7 @@ export class PaystackService {
       case "transfer.failed":
         return await this.handleFailedTransfer(data);
       default:
-        console.log("Unhandled webhook event: " + event);
+        ;
         return { status: "unhandled", event };
     }
   }

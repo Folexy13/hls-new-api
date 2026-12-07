@@ -1,3 +1,4 @@
+import { logError } from './utilities/safe-logger.utility';
 import 'dotenv/config';
 import "reflect-metadata";
 import express from "express";
@@ -20,7 +21,6 @@ const app = express();
 
 
 // Middleware
-app.use(morgan("dev")); // Adds HTTP request logging
 app.use(express.json({
   verify: (req: any, _res, buf) => {
     req.rawBody = buf;
@@ -73,7 +73,6 @@ const swaggerDocs = swaggerJSDoc(swaggerOptions);
 app.use("/doc", swaggerUi.serve, swaggerUi.setup(swaggerDocs));
 
 // Routes
-import { logRoutes } from './utilities/routeLogger';
 import { ResponseUtil } from './utilities/response.utility';
 const apiRouter = createRoutes(container);
 app.use("/api/v2", apiRouter);
@@ -84,11 +83,6 @@ app.use((err: any, _req: express.Request, res: express.Response, _next: express.
 });
 
 app.listen(PORT, () => {
-  console.log(`Server is running on port ${PORT}`);
-  console.log(`API Documentation available at http://localhost:${PORT}/doc`);
-  // Log all registered routes (colorized)
-  logRoutes(apiRouter, '/api/v2');
-
   // Keep Render free instances warm without flooding the app with self-requests.
   cron.schedule('*/10 * * * *', async () => {
     try {
@@ -104,35 +98,33 @@ app.listen(PORT, () => {
         }
       });
       
-      console.log(`🏓 Keep-alive ping sent at ${new Date().toISOString()}`);
-    } catch (error: any) {
-      console.log(`❌ Keep-alive ping failed: ${error?.message || 'Unknown error'}`);
-    }
+
+    } catch { /* Keep-alive failures must not affect the application. */ }
   });
 
   cron.schedule('*/5 * * * *', async () => {
     try {
       await container.get(EmailDeliveryService).retryPending();
     } catch (error: any) {
-      console.error('[EmailDelivery] Retry processing failed:', error?.message || error);
+      logError("[EmailDelivery] Retry processing failed:", error?.message || error);
     }
   });
 
   const workflows = container.get(NotificationWorkflowService);
   const inboxWorker = container.get(WhatsAppInboxWorker);
   cron.schedule('*/15 * * * * *', async () => {
-    await inboxWorker.processMessages().catch(() => console.error('[WhatsAppInbox] Message worker failed'));
-    await inboxWorker.processAttachments().catch(() => console.error('[WhatsAppInbox] Attachment worker failed'));
+    await inboxWorker.processMessages().catch(() => logError("[WhatsAppInbox] Message worker failed"));
+    await inboxWorker.processAttachments().catch(() => logError("[WhatsAppInbox] Attachment worker failed"));
   });
   cron.schedule('25 * * * *', async () => {
-    await inboxWorker.retention().catch(() => console.error('[WhatsAppInbox] Retention processing failed'));
+    await inboxWorker.retention().catch(() => logError("[WhatsAppInbox] Retention processing failed"));
   });
   cron.schedule('* * * * *', async () => {
-    await workflows.processPending().catch(error => console.error('[Notifications] Worker failed', error?.message));
+    await workflows.processPending().catch(error => logError("[Notifications] Worker failed", error?.message));
   });
   cron.schedule('15 * * * *', async () => {
-    await workflows.scheduleReminders().catch(error => console.error('[Notifications] Reminder scheduling failed', error?.message));
+    await workflows.scheduleReminders().catch(error => logError("[Notifications] Reminder scheduling failed", error?.message));
   });
 
-  console.log('🕒 Keep-alive cron job started (runs every 6 seconds)');
+
 });

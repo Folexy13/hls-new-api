@@ -1,3 +1,4 @@
+import { logError } from '../utilities/safe-logger.utility';
 import { Request, RequestHandler, Response } from 'express';
 import { inject, injectable } from 'inversify';
 import { WhatsAppWebhookService } from '../services/whatsapp-webhook.service';
@@ -34,7 +35,7 @@ export class WhatsAppWebhookController {
       await this.webhookService.process(req.body);
       res.sendStatus(200);
     } catch (error) {
-      console.error('[WhatsAppWebhook] Failed to process event', error);
+      logError("[WhatsAppWebhook] Failed to process event", error);
       res.sendStatus(500);
     }
   };
