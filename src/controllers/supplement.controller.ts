@@ -188,16 +188,14 @@ export class SupplementController extends BaseController {
    */
   async getSupplements(req: AuthenticatedRequest, res: Response) {
     try {
-      const { page = 1, limit = 10 } = req.query;
-      const pageNum = parseInt(page as string);
-      const limitNum = parseInt(limit as string);
-      
+      const { page = 1, limit = 20 } = req.query;
+      const pageNum = Math.max(1, parseInt(page as string, 10) || 1);
+      const limitNum = Math.min(100, Math.max(1, parseInt(limit as string, 10) || 20));
+
       // Filter by userId if principal
-      const role = String(req.user.role).toLowerCase();
+      const role = String(req.user.role || '').toLowerCase();
       const isPrincipal = role === 'principal';
       const filterUserId = isPrincipal ? req.user.id : undefined;
-      
-      
 
       const { supplements, total } = await this.supplementService.findAll(pageNum, limitNum, filterUserId);
       
@@ -487,7 +485,8 @@ export class SupplementController extends BaseController {
    */
   async getUserSupplements(req: AuthenticatedRequest, res: Response) {
     try {
-      if (!['principal', 'wholesaler'].includes(req.user.role)) {
+      const role = String(req.user.role || '').toLowerCase();
+      if (!['principal', 'wholesaler'].includes(role)) {
         return ResponseUtil.error(res, 'Only principals and wholesalers can access their products', 403);
       }
       const supplements = await this.supplementService.findByUserId(req.user.id);
