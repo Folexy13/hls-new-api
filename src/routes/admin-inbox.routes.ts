@@ -86,7 +86,7 @@ export function createAdminInboxRoutes(container: Container) {
     limits: { fileSize: 100 * 1024 * 1024, files: 1, fields: 2, fieldSize: 100 } }).single('file');
   router.post('/conversations/:id/attachments', (req, res, next) => upload(req, res, error => next(error ? new AppError('Attachment upload rejected; maximum file size is 100MB', 413) : undefined)), run(async (req, res) => {
     if (!req.file) throw new AppError('Choose an attachment', 400);
-    try { return ResponseUtil.success(res, { attachment: await inbox.upload(actor(req), id(req.params.id), req.file, req.body) }, 'Attachment quarantined for validation', 202); }
+    try { return ResponseUtil.success(res, { attachment: await inbox.upload(actor(req), id(req.params.id), req.file, req.body) }, 'Attachment queued for processing', 202); }
     finally { await rm(req.file.path, { force: true }); }
   }));
   router.get('/attachments/:id', run(async (req, res) => ResponseUtil.success(res, { attachment: await inbox.attachment(actor(req), z.string().uuid().parse(req.params.id)) })));

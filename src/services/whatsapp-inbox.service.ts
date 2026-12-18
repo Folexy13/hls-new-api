@@ -176,14 +176,14 @@ export class WhatsAppInboxService {
     const count = await this.prisma.whatsAppAttachment.count({ where: { uploadedById: actorId,
       status: { in: ['quarantined', 'processing', 'pending'] }, createdAt: { gte: new Date(Date.now() - 3600000) } } });
     if (count >= 20) throw new AppError('Too many pending uploads; wait for processing', 429);
-    const attachmentId = randomUUID(), key = `whatsapp/quarantine/${attachmentId}`;
+    const attachmentId = randomUUID(), key = `whatsapp/pending/${attachmentId}`;
     await this.media.put(key, file.path, 'application/octet-stream');
     try {
       return await this.prisma.$transaction(async tx => {
       const result = await tx.whatsAppAttachment.create({ data: {
         id: attachmentId, conversationId: id, uploadedById: actorId, kind: input.kind,
         filename: safeFilename(file.originalname), mimeType: file.mimetype, byteSize: (await stat(file.path)).size,
-        voice: input.recording === 'true', recording: input.recording === 'true', storageKey: key, status: 'quarantined',
+        voice: input.recording === 'true', recording: input.recording === 'true', storageKey: key, status: 'pending',
       }, select: attachmentSelect });
       await tx.whatsAppAudit.create({ data: { actorId, action: 'attachment_uploaded', conversationId: id, entityId: attachmentId } });
       return result;

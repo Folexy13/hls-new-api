@@ -514,7 +514,7 @@ export class BenfekController {
     const notifications = await this.prisma.principalNotification.findMany({
       where: {
         userId,
-        sourceKey: { startsWith: benfekSourcePrefix },
+        OR: [{ sourceKey: { startsWith: benfekSourcePrefix } }, { sourceKey: { startsWith: 'voucher_' } }],
         isDeleted: false,
       },
       orderBy: [{ updatedAt: 'desc' }],
@@ -573,7 +573,7 @@ export class BenfekController {
       await this.prisma.principalNotification.updateMany({
         where: {
           userId,
-          sourceKey: { startsWith: 'benfek_' },
+          OR: [{ sourceKey: { startsWith: 'benfek_' } }, { sourceKey: { startsWith: 'voucher_' } }],
           isDeleted: false,
           isRead: false,
         },
@@ -600,7 +600,7 @@ export class BenfekController {
         where: {
           id: notificationId,
           userId,
-          sourceKey: { startsWith: 'benfek_' },
+          OR: [{ sourceKey: { startsWith: 'benfek_' } }, { sourceKey: { startsWith: 'voucher_' } }],
           isDeleted: false,
         },
         data: { isDeleted: true, isRead: true },

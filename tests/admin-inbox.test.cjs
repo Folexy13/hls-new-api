@@ -24,6 +24,7 @@ const { ReplySchema } = require('../src/DTOs/whatsapp-inbox.dto');
 const { AuthService } = require('../src/services/auth.service');
 const { graphConfig, withinWindow, recordAutomatedMessage } = require('../src/utilities/whatsapp-inbox.utility');
 const { config } = require('../src/config/config');
+const { mediaExecutable } = require('../src/utilities/whatsapp-media-executable.utility');
 
 Object.assign(config.whatsapp, { provider: 'meta', apiUrl: 'https://graph.facebook.com/v26.0/123/messages', apiKey: 'test-token', phoneNumberId: '123', businessAccountId: '456' });
 config.jwtSecret = 'test-inbox-secret';
@@ -285,22 +286,55 @@ test('later replies wait for earlier queued replies without consuming an attempt
   assert.ok(h.state.messages[1].nextAttemptAt > new Date());
 });
 
-test('incoming attachments stay unavailable until validation succeeds; malware and missing scanner fail closed', async () => {
-  for (const scenario of ['clean', 'malware', 'scanner unavailable']) {
+test('incoming attachments remain private until format validation succeeds; invalid and unavailable media still fail safely', async () => {
+  for (const scenario of ['valid', 'invalid', 'processing unavailable']) {
     const h = harness(), id = randomUUID();
     h.state.attachments.push({ id, conversationId: 1, messageId: 20, mediaId: 'inbound-media', kind: 'image', filename: 'test.png', mimeType: 'image/png', status: 'pending', attemptCount: 0, nextAttemptAt: new Date(0) });
     await assert.rejects(h.inbox.attachment(1, id, true), /not available/);
-    if (scenario === 'malware') h.media.validate = async () => { throw new RejectedMedia('Malware found'); };
-    if (scenario === 'scanner unavailable') h.media.validate = async () => { throw new Error('Missing scanner'); };
+    if (scenario === 'invalid') h.media.validate = async () => { throw new RejectedMedia('Invalid image'); };
+    if (scenario === 'processing unavailable') h.media.validate = async () => { throw new Error('Unavailable decoder'); };
     await h.worker.processAttachments();
-    assert.equal(h.state.attachments[0].status, scenario === 'clean' ? 'ready' : scenario === 'malware' ? 'rejected' : 'pending');
-    if (scenario === 'clean') { assert.equal((await h.inbox.attachment(1, id, true)).url, 'https://private.example.invalid/signed'); assert.equal(h.state.audits.at(-1).action, 'attachment_access'); }
+    assert.equal(h.state.attachments[0].status, scenario === 'valid' ? 'ready' : scenario === 'invalid' ? 'rejected' : 'pending');
+    if (scenario === 'valid') { assert.equal((await h.inbox.attachment(1, id, true)).url, 'https://private.example.invalid/signed'); assert.equal(h.state.audits.at(-1).action, 'attachment_access'); }
     else await assert.rejects(h.inbox.attachment(1, id, true), /not available/);
   }
 });
 
+test('scanner-blocked attachments are retried without reviving format rejections; legacy queued uploads still process', async () => {
+  const h = harness();
+  for (const [index, status, error] of [
+    [1, 'failed', 'Malware scanner unavailable; attachment remains quarantined'],
+    [2, 'rejected', 'Attachment failed the malware scan'],
+    [3, 'rejected', 'Invalid image'],
+    [4, 'quarantined', null],
+  ]) h.state.attachments.push({ id: `legacy-${index}`, conversationId: 1, messageId: 20,
+    storageKey: `whatsapp/quarantine/legacy-${index}`, kind: 'image', filename: 'image.png', mimeType: 'image/png',
+    status, error, attemptCount: index === 4 ? 0 : 3, nextAttemptAt: new Date(0) });
+  await h.worker.processAttachments();
+  assert.deepEqual(h.state.attachments.map(file => file.status), ['ready', 'ready', 'rejected', 'ready']);
+  assert.equal(h.state.attachments[0].attemptCount, 1);
+  assert.equal(h.state.attachments[0].storageKey, 'whatsapp/validated/legacy-1');
+});
+
+test('uploaded documents use pending processing, not antivirus quarantine', async () => {
+  const h = harness(), directory = await mkdtemp(join(tmpdir(), 'hls-upload-state-'));
+  try {
+    const file = join(directory, 'document.txt'); await writeFile(file, 'A document');
+    const result = await h.inbox.upload(1, 1, { path: file, originalname: 'document.txt', mimetype: 'text/plain' }, { kind: 'document' });
+    assert.equal(result.status, 'pending');
+    assert.ok(h.state.attachments[0].storageKey.startsWith('whatsapp/pending/'));
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test('inbound links stay as message text without virus checks or automatic URL downloads', async () => {
+  const h = harness(), text = 'https://customer.example/path?value=1';
+  await h.inbox.ingest({ metadata: { phone_number_id: '123' }, messages: [{ id: 'url-message', from: '2349000000000',
+    type: 'text', timestamp: String(Math.floor(Date.now() / 1000)), text: { body: text } }] });
+  assert.equal(h.state.messages[0].text, text); assert.equal(h.state.attachments.length, 0);
+});
+
 test('real file validation uses actual bytes, rejects false media and enforces sticker dimensions', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'hls-inbox-test-')); const media = new WhatsAppMediaService(); media.scan = async () => {};
+  const directory = await mkdtemp(join(tmpdir(), 'hls-inbox-test-')); const media = new WhatsAppMediaService();
   try {
     const png = join(directory, 'test.png'); await sharp({ create: { width: 2, height: 2, channels: 3, background: '#00aa77' } }).png().toFile(png);
     const valid = await media.validate(png, 'image', 'image/jpeg', 'wrong-name.jpg');
@@ -309,8 +343,7 @@ test('real file validation uses actual bytes, rejects false media and enforces s
     await assert.rejects(media.validate(text, 'image', 'image/png', 'false.png'), /Unsupported/);
     const webp = join(directory, 'sticker.webp'); await sharp({ create: { width: 2, height: 2, channels: 3, background: '#00aa77' } }).webp().toFile(webp);
     await assert.rejects(media.validate(webp, 'sticker', 'image/webp', 'sticker.webp'), /512x512/);
-    const original = config.whatsapp.clamscanPath; config.whatsapp.clamscanPath = join(directory, 'missing-scanner');
-    try { await assert.rejects(new WhatsAppMediaService().scan(png), /remains quarantined/); } finally { config.whatsapp.clamscanPath = original; }
+    assert.equal(typeof media.scan, 'undefined');
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
@@ -328,16 +361,16 @@ test('media download rejects untrusted provider URLs and never forwards credenti
 test('real FFmpeg voice conversion creates mono OPUS; valid H.264 video passes and invalid codecs fail', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'hls-inbox-codecs-'));
   const originalFfmpeg = config.whatsapp.ffmpegPath, originalFfprobe = config.whatsapp.ffprobePath;
-  config.whatsapp.ffmpegPath = require('ffmpeg-static'); config.whatsapp.ffprobePath = require('ffprobe-static').path;
-  const media = new WhatsAppMediaService(); media.scan = async () => {};
-  const run = args => exec(config.whatsapp.ffmpegPath, ['-nostdin', '-v', 'error', ...args], { timeout: 30000 });
+  config.whatsapp.ffmpegPath = 'ffmpeg'; config.whatsapp.ffprobePath = 'ffprobe';
+  const media = new WhatsAppMediaService();
+  const run = args => exec(mediaExecutable('ffmpeg', config.whatsapp.ffmpegPath), ['-nostdin', '-v', 'error', ...args], { timeout: 30000 });
   try {
     const voice = join(directory, 'recording.webm');
     await run(['-f', 'lavfi', '-i', 'sine=frequency=1000:duration=0.5', '-c:a', 'libopus', '-f', 'webm', voice]);
     const converted = await media.validate(voice, 'audio', 'audio/webm', 'voice-recording', true);
     assert.equal(converted.mimeType, 'audio/ogg'); assert.equal(converted.filename, 'voice-note.ogg');
     assert.equal((await media.validate(converted.path, 'audio', 'audio/ogg', 'incoming-voice.ogg')).mimeType, 'audio/ogg');
-    const probe = JSON.parse((await exec(config.whatsapp.ffprobePath, ['-v', 'error', '-show_streams', '-of', 'json', converted.path])).stdout);
+    const probe = JSON.parse((await exec(mediaExecutable('ffprobe', config.whatsapp.ffprobePath), ['-v', 'error', '-show_streams', '-of', 'json', converted.path])).stdout);
     assert.equal(probe.streams[0].codec_name, 'opus'); assert.equal(probe.streams[0].channels, 1);
     const video = join(directory, 'valid.mp4');
     await run(['-f', 'lavfi', '-i', 'color=c=green:s=64x64:r=10', '-f', 'lavfi', '-i', 'sine=frequency=1000:duration=0.5', '-t', '0.5', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', video]);
