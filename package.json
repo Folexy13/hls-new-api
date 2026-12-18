@@ -5,7 +5,8 @@
   "main": "dist/app.js",
   "scripts": {
     "admin:create": "ts-node scripts/provision-admin.ts",
-    "build": "npx prisma generate && tsc",
+    "build": "npx prisma generate && tsc && npm run media:check",
+    "media:check": "node scripts/check-whatsapp-media.cjs",
     "postinstall": "prisma generate",
     "predev": "prisma generate",
     "start": "node ./dist/app.js",
@@ -45,6 +46,8 @@
     "dotenv": "^16.5.0",
     "express": "^5.1.0",
     "file-type": "^21.3.4",
+    "ffmpeg-static": "^5.3.0",
+    "ffprobe-static": "^3.1.0",
     "form-data": "^4.0.6",
     "inversify": "^7.5.2",
     "jsonwebtoken": "^9.0.2",
@@ -72,8 +75,6 @@
     "@typescript-eslint/eslint-plugin": "^8.34.1",
     "@typescript-eslint/parser": "^8.34.1",
     "eslint": "^9.29.0",
-    "ffmpeg-static": "^5.3.0",
-    "ffprobe-static": "^3.1.0",
     "nodemon": "^3.1.10",
     "ts-node-dev": "^2.0.0"
   }

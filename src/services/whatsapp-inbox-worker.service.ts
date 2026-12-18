@@ -20,6 +20,13 @@ export class WhatsAppInboxWorker {
   private async attachmentBatch(limit: number) {
     const { prisma, media, cloud } = this.inbox;
     const now = new Date(), stale = new Date(Date.now() - 10 * 60000);
+    // Recover only antivirus-blocked files. Format/integrity rejections stay rejected.
+    await prisma.whatsAppAttachment.updateMany({ where: {
+      status: { in: ['failed', 'rejected'] },
+      error: { in: ['Attachment failed the malware scan', 'Malware scanner unavailable; attachment remains quarantined'] },
+      OR: [{ storageKey: { not: null } }, { mediaId: { not: null } }],
+    }, data: { status: 'pending', attemptCount: 0, nextAttemptAt: now, error: null, lockedAt: null, claimToken: null } });
+    // Continue accepting the legacy status so already uploaded files are not stranded.
     const eligible = { OR: [{ status: { in: ['pending', 'quarantined'] }, nextAttemptAt: { lte: now } }, { status: 'processing', lockedAt: { lt: stale } }] };
     const rows = await prisma.whatsAppAttachment.findMany({ where: { ...eligible, attemptCount: { lt: 3 } }, orderBy: { createdAt: 'asc' }, take: limit });
     for (const row of rows) {
@@ -37,7 +44,7 @@ export class WhatsAppInboxWorker {
         } else throw new RejectedMedia('No attachment source available');
         const validated = await media.validate(temp.path, row.kind, row.mimeType, row.filename, row.recording);
         if (row.sha256 && !row.recording && row.sha256 !== validated.sha256) throw new RejectedMedia('Attachment integrity verification failed');
-        const key = `whatsapp/clean/${row.id}`;
+        const key = `whatsapp/validated/${row.id}`;
         await media.put(key, validated.path, validated.mimeType);
         const saved = await prisma.whatsAppAttachment.updateMany({ where: owned, data: {
           status: 'ready', storageKey: key, filename: validated.filename, mimeType: validated.mimeType,
@@ -45,7 +52,7 @@ export class WhatsAppInboxWorker {
         } });
         if (saved.count && row.storageKey && row.storageKey !== key) await media.remove(row.storageKey);
       } catch (error) {
-        await prisma.whatsAppAttachment.updateMany({ where: owned, data: { status: error instanceof RejectedMedia ? 'rejected' : row.attemptCount + 1 >= 3 ? 'failed' : row.storageKey ? 'quarantined' : 'pending',
+        await prisma.whatsAppAttachment.updateMany({ where: owned, data: { status: error instanceof RejectedMedia ? 'rejected' : row.attemptCount + 1 >= 3 ? 'failed' : 'pending',
           error: error instanceof AppError ? error.message : 'Attachment processing failed; check server dependencies and storage configuration',
           nextAttemptAt: new Date(Date.now() + 60000 * 2 ** row.attemptCount), lockedAt: null, claimToken: null,
         } });

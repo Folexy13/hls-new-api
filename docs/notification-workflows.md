@@ -249,20 +249,26 @@ cannot create admins, and admin login does not forward tokens to external callba
 1. Review and apply `20261121120000_add_admin_whatsapp_inbox` independently to
    testing and production with `npx prisma migrate deploy`. It adds the enum role,
    four inbox tables and played receipt timestamps. It creates no login account.
-2. Use Node.js 22 or newer. Deploy both API and frontend. The backend must have
-   FFmpeg, FFprobe and ClamAV `clamscan` installed and executable at runtime, with
-   current ClamAV signature databases. `ffmpeg-static` and `ffprobe-static` are
-   development dependencies for codec tests, not an automatic production install.
-   Provide sufficient scanner memory and temporary disk space for 100MB files.
+2. Use Node.js 22 or newer. Deploy both API and frontend. `ffmpeg-static` and
+   `ffprobe-static` are production dependencies; normal npm installation supplies
+   their platform-specific binaries. Keep npm install scripts enabled and allow
+   dependency/binary downloads during the build. `npm run build` verifies both
+   executables, so manual OS installation is not required. Provide temporary disk
+   space for 100MB files and voice conversion. ClamAV is no longer used.
+   The Docker image uses Node 22 on Debian for Linux binary compatibility and
+   excludes host `node_modules` so Windows binaries cannot overwrite Linux ones.
 3. Create a **dedicated private S3 bucket** with all four Block Public Access
    settings enabled. Do not reuse a public product-image bucket. The service
    verifies those settings, uses AES256 server-side encryption and never sets a
    public ACL. Provide the usual AWS SDK credentials/region. Required IAM access:
    `s3:GetBucketPublicAccessBlock` on the bucket and `s3:GetObject`, `s3:PutObject`,
    `s3:DeleteObject` on its `whatsapp/*` prefix. Add bucket lifecycle expiry for
-   orphaned quarantine objects after one day and clean objects after the chosen
-   retention period plus a safety margin; do not expire clean files earlier.
-4. Configure the values below. Missing storage/scanning/codec dependencies do not
+   orphaned `whatsapp/pending/*` objects after one day and `whatsapp/validated/*`
+   objects after the chosen retention period plus a safety margin. Preserve the
+   same retention for legacy `whatsapp/clean/*` objects; legacy
+   `whatsapp/quarantine/*` objects may still need to finish processing. Do not
+   expire validated files earlier than the configured retention.
+4. Configure the values below. Missing storage/codec dependencies do not
    disable text replies, but attachments remain unavailable until processing passes.
 5. Provision the first admin using the operator-only command below. No default
    password, hidden public admin registration endpoint or automatic promotion exists.
@@ -287,17 +293,17 @@ WHATSAPP_MEDIA_BUCKET=<dedicated-private-bucket>
 AWS_REGION=<bucket-region>
 AWS_ACCESS_KEY_ID=<restricted-service-identity>
 AWS_SECRET_ACCESS_KEY=<service-secret>
-WHATSAPP_CLAMSCAN_PATH=clamscan
-WHATSAPP_FFMPEG_PATH=ffmpeg
-WHATSAPP_FFPROBE_PATH=ffprobe
 WHATSAPP_CHAT_RETENTION_DAYS=90
 ```
 
-The three executable paths can be absolute paths. ClamAV must be operational
-before enabling attachment use; an exit code of 1 rejects the file, while missing
-tools/signatures or scanner failures leave it quarantined and retry processing.
+Remove `WHATSAPP_CLAMSCAN_PATH` from Render; it is ignored by the backend.
+`WHATSAPP_FFMPEG_PATH` and `WHATSAPP_FFPROBE_PATH` are optional absolute-path
+overrides for custom deployments. Remove them to use bundled binaries. Existing
+values `ffmpeg` and `ffprobe` also resolve to the bundled binaries, not system PATH.
+After building, `npm run media:check` can verify the runtime tools again.
 Browser voice recording needs HTTPS (or localhost) and microphone permission.
-Deploying with a Node-only build command does not by itself install these OS tools.
+Redeploy after changing dependencies; an old running build will not acquire them.
+No database migration is needed for the media processing change.
 
 ### Provision an admin
 
@@ -328,13 +334,20 @@ link an HLS account only when unambiguous. Customer names and structured contact
 fields are rendered as text, never executable HTML.
 
 Media processing runs in the background, separate from webhook acknowledgement.
-Uploads first enter private quarantine; inbound media is retrieved server-side by
+Uploads first enter private pending storage; inbound media is retrieved server-side by
 Meta media ID. Download locations are restricted to Meta/CDN hosts without following
-redirects. Files are size-bounded, malware-scanned, identified from actual bytes
-and codec-checked. Provider SHA256 hashes are verified when supplied. Quarantined,
-rejected, failed and expired files cannot be downloaded or sent. Private access
+redirects. Files are size-bounded, identified from actual bytes and codec-checked.
+Provider SHA256 hashes are verified when supplied. No antivirus scan runs; valid
+supported files are not rejected for malware detection or scanner availability.
+Incoming links remain message text and are not automatically fetched or scanned.
+Pending, processing, rejected, failed and expired files cannot be downloaded or
+sent. Legacy quarantined uploads are still processed. Files blocked specifically
+by old scanner errors are automatically retried by the worker; unrelated format
+or integrity rejections remain rejected. Private access
 requires an admin and issues a 60-second signed URL; document responses force
 download rather than executing inline. Reopen a media attachment if its URL expires.
+Removing antivirus scanning means malicious content is not detected. Never execute
+uploads on the server, and treat downloaded files and customer links as untrusted.
 
 | Category | Supported format / constraint |
 | --- | --- |
@@ -393,17 +406,20 @@ production use, especially for health-related customer content.
 
 Backend: add `tests/admin-inbox.test.cjs` to the test command above. It covers API
 authorization, incoming categories, deduplication, template structure, ownership,
-closed windows, send ambiguity, scanner failures, actual file signatures, private
+closed windows, send ambiguity, scanner-blocked legacy recovery, actual file signatures, private
 bucket enforcement and real FFmpeg/FFprobe voice/video codec checks. Codec tests
-use dev-only static binaries and generated sample media; the malware service is
-mocked, apart from checking missing-scanner rejection.
+use the same bundled production binaries and generated sample media, without
+mocking antivirus or replacing the executable paths with test-only binaries.
+`tests/whatsapp-media-tools.test.cjs` checks production dependency/lockfile entries,
+default and legacy environment values, explicit path overrides and executable
+availability with an empty system PATH.
 
 Frontend: `node tests/admin-inbox.browser.cjs` with Playwright/Chrome. It covers
 desktop/mobile inbox interaction, quoted replies, failures/retries, image captions,
 recording workflow, contacts/locations, assignments, resolution and templates, plus
 denial for every non-admin application role. These tests mock API/provider/storage
-traffic and microphone capture. Live Meta delivery, real S3 IAM and real ClamAV
-signature scanning still require a deployment smoke test. Calling is not included.
+traffic and microphone capture. Live Meta delivery and real S3 IAM still require
+a deployment smoke test. Calling is not included.
 
 Reference: [Meta audio and voice-message requirements](https://developers.facebook.com/documentation/business-messaging/whatsapp/messages/audio-messages/),
 [Meta media retrieval](https://www.postman.com/meta/whatsapp-business-platform/request/ptjyi84/retrieve-media-url).
@@ -413,7 +429,7 @@ Reference: [Meta audio and voice-message requirements](https://developers.facebo
 If admin authentication/access works but conversation listing returns HTTP 503,
 check the environment of the API service that the browser is actually calling.
 Listing validates the Cloud API configuration before querying conversations; it
-does not call Meta or require S3, ClamAV, FFmpeg or FFprobe. Confirm
+does not call Meta or require S3, FFmpeg or FFprobe. Confirm
 `WHATSAPP_PROVIDER=meta`, a valid `WHATSAPP_API_URL`, a nonempty `WHATSAPP_API_KEY`,
 and a matching `WHATSAPP_PHONE_NUMBER_ID`. Template retrieval additionally needs
 `WHATSAPP_BUSINESS_ACCOUNT_ID`. Testing and production have separate environments.
