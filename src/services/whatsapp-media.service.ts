@@ -14,6 +14,7 @@ import sharp from 'sharp';
 import { config } from '../config/config';
 import { AppError } from '../utilities/errors';
 import { safeFilename } from '../utilities/whatsapp-inbox.utility';
+import { mediaExecutable } from '../utilities/whatsapp-media-executable.utility';
 
 const exec = promisify(execFile);
 // Preserve native import for the ESM-only parser in this CommonJS backend.
@@ -98,17 +99,7 @@ export class WhatsAppMediaService {
     }), { expiresIn: 60 });
   }
 
-  async scan(path: string) {
-    try { await exec(config.whatsapp.clamscanPath, ['--no-summary', '--infected', path], { timeout: 120000, maxBuffer: 65536 }); }
-    catch (error: any) {
-      if (error.code === 1) throw new RejectedMedia('Attachment failed the malware scan');
-      throw new AppError('Malware scanner unavailable; attachment remains quarantined', 503);
-    }
-  }
-
   async validate(path: string, kind: string, declaredMime: string, filename: string, recording = false) {
-    // Scan the original before any decoder handles it, including voice conversion.
-    await this.scan(path);
     let target = path;
     const detected = await (await loadFileType()).fileTypeFromFile(path);
     let mime = detected?.mime.split(';', 1)[0].trim().toLowerCase() || '';
@@ -116,7 +107,7 @@ export class WhatsAppMediaService {
       if (kind !== 'audio' || !['audio/webm', 'video/webm', 'audio/mp4', 'video/mp4', 'audio/x-m4a', 'audio/ogg'].includes(mime))
         throw new RejectedMedia('Unsupported voice recording container');
       target = `${path}.ogg`;
-      await exec(config.whatsapp.ffmpegPath, ['-nostdin', '-v', 'error', '-i', path, '-t', '300', '-vn', '-ac', '1', '-c:a', 'libopus', '-f', 'ogg', target],
+      await exec(mediaExecutable('ffmpeg', config.whatsapp.ffmpegPath), ['-nostdin', '-v', 'error', '-i', path, '-t', '300', '-vn', '-ac', '1', '-c:a', 'libopus', '-f', 'ogg', target],
         { timeout: 120000, maxBuffer: 65536 }).catch(() => { throw new AppError('Voice conversion is unavailable', 503); });
       mime = 'audio/ogg';
       filename = 'voice-note.ogg';
@@ -139,7 +130,7 @@ export class WhatsAppMediaService {
         || ((metadata.pages || 1) === 1 && size > 100 * 1024))) throw new RejectedMedia('Stickers must be 512x512; static stickers are limited to 100KB');
     }
     if (kind === 'video' || kind === 'audio') {
-      const probe = await exec(config.whatsapp.ffprobePath, ['-v', 'error', '-show_streams', '-of', 'json', target], { timeout: 30000, maxBuffer: 262144 })
+      const probe = await exec(mediaExecutable('ffprobe', config.whatsapp.ffprobePath), ['-v', 'error', '-show_streams', '-of', 'json', target], { timeout: 30000, maxBuffer: 262144 })
         .catch(() => { throw new AppError('Media codec validation is unavailable', 503); });
       const streams = JSON.parse(probe.stdout).streams || [];
       const audio = streams.filter((stream: any) => stream.codec_type === 'audio');

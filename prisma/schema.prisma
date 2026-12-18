@@ -88,6 +88,8 @@ model User {
   inbox         Inbox[]
   principalNotifications PrincipalNotification[]
   wallet        Wallet?
+  voucherSubmissions VoucherSubmission[]
+  voucherLedger VoucherLedger[]
   withdrawals   Withdrawal[]
   principalCredits PrincipalCredit[]
   nutrient      NutrientType?  // One-to-one relation, no fields/references here
@@ -404,6 +406,75 @@ model Wallet {
   principalCredits PrincipalCredit[]
   createdAt     DateTime     @default(now())
   updatedAt     DateTime     @updatedAt
+}
+
+model SocialAudienceSnapshot {
+  id Int @id @default(autoincrement())
+  platform String @db.VarChar(32)
+  observedOn DateTime @db.Date
+  followers Int
+  recordedBy Int
+  createdAt DateTime @default(now())
+
+  @@unique([platform, observedOn])
+  @@index([observedOn])
+}
+
+model VoucherTask {
+  id Int @id @default(autoincrement())
+  platform String @db.VarChar(32)
+  title String @db.VarChar(191)
+  destinationUrl String @db.Text
+  rewardKobo Int @default(100000)
+  endsAt DateTime
+  participantLimit Int
+  isOpen Boolean @default(true)
+  createdBy Int
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  submissions VoucherSubmission[]
+
+  @@index([isOpen, endsAt])
+}
+
+model VoucherSubmission {
+  id Int @id @default(autoincrement())
+  taskId Int
+  task VoucherTask @relation(fields: [taskId], references: [id], onDelete: Restrict)
+  userId Int
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+  // NULL releases a rejected attempt; MySQL permits multiple NULLs in a unique index.
+  activeSlot Int? @default(1)
+  status String @default("opened") @db.VarChar(32)
+  handle String? @db.VarChar(100)
+  rewardKobo Int
+  submitKey String? @unique @db.VarChar(64)
+  linkOpenedAt DateTime @default(now())
+  confirmedAt DateTime?
+  reviewedBy Int?
+  reviewedAt DateTime?
+  rejectReason String? @db.VarChar(500)
+  createdAt DateTime @default(now())
+  ledger VoucherLedger[]
+
+  @@unique([taskId, userId, activeSlot])
+  @@index([taskId, status])
+  @@index([userId, createdAt])
+}
+
+model VoucherLedger {
+  id Int @id @default(autoincrement())
+  userId Int
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+  submissionId Int?
+  submission VoucherSubmission? @relation(fields: [submissionId], references: [id], onDelete: Restrict)
+  eventKey String @unique @db.VarChar(191)
+  entryType String @db.VarChar(32)
+  status String @db.VarChar(32)
+  amountKobo Int
+  createdAt DateTime @default(now())
+
+  @@index([userId, status, createdAt])
 }
 
 model Withdrawal {

@@ -1,5 +1,5 @@
 # Build stage
-FROM node:20-alpine AS builder
+FROM node:22-bookworm-slim AS builder
 
 WORKDIR /app
 
@@ -22,11 +22,11 @@ RUN npx prisma generate
 # Copy source code
 COPY . .
 
-# Build TypeScript (ignore type errors for Express 5 compatibility issues)
-RUN npx prisma generate && npx tsc || true
+# Build and verify the bundled media executables on the target platform.
+RUN npm run build
 
 # Production stage
-FROM node:20-alpine
+FROM node:22-bookworm-slim
 
 WORKDIR /app
 
@@ -37,8 +37,8 @@ ENV PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=true
 # Copy package files
 COPY package*.json ./
 
-# Install all dependencies (chalk and other runtime deps are needed)
-RUN npm install --legacy-peer-deps
+# Bundled FFmpeg and FFprobe are production dependencies.
+RUN npm install --omit=dev --legacy-peer-deps
 
 # Copy prisma schema and generated client
 COPY --from=builder /app/prisma ./prisma/
@@ -47,6 +47,9 @@ COPY --from=builder /app/node_modules/@prisma ./node_modules/@prisma
 
 # Copy built application
 COPY --from=builder /app/dist ./dist
+COPY --from=builder /app/scripts/check-whatsapp-media.cjs ./scripts/check-whatsapp-media.cjs
+COPY --from=builder /app/prisma.config.ts ./prisma.config.ts
+RUN npm run media:check
 
 # Expose port 3000
 EXPOSE 3000
