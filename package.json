@@ -7,6 +7,8 @@
     "admin:create": "ts-node scripts/provision-admin.ts",
     "build": "npx prisma generate && tsc && npm run media:check",
     "media:check": "node scripts/check-whatsapp-media.cjs",
+    "postinstall": "prisma generate",
+    "predev": "prisma generate",
     "start": "node ./dist/app.js",
     "dev": "ts-node-dev --respawn --transpile-only src/app.ts",
     "prisma:generate": "prisma generate",
