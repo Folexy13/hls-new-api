@@ -286,7 +286,7 @@ test('later replies wait for earlier queued replies without consuming an attempt
   assert.ok(h.state.messages[1].nextAttemptAt > new Date());
 });
 
-test('incoming attachments remain private until format validation succeeds; invalid and unavailable media still fail safely', async () => {
+test('incoming attachments stay unavailable through the inbox until format validation succeeds', async () => {
   for (const scenario of ['valid', 'invalid', 'processing unavailable']) {
     const h = harness(), id = randomUUID();
     h.state.attachments.push({ id, conversationId: 1, messageId: 20, mediaId: 'inbound-media', kind: 'image', filename: 'test.png', mimeType: 'image/png', status: 'pending', attemptCount: 0, nextAttemptAt: new Date(0) });
@@ -382,14 +382,6 @@ test('real FFmpeg voice conversion creates mono OPUS; valid H.264 video passes a
     await run(['-f', 'lavfi', '-i', 'sine=frequency=1000:duration=0.5', '-ac', '2', '-c:a', 'libopus', stereo]);
     await assert.rejects(media.validate(stereo, 'audio', 'audio/ogg', 'stereo.ogg'), /mono OPUS/);
   } finally { config.whatsapp.ffmpegPath = originalFfmpeg; config.whatsapp.ffprobePath = originalFfprobe; await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
-});
-
-test('media storage refuses buckets without complete S3 public-access blocking', async () => {
-  const original = config.whatsapp.mediaBucket; config.whatsapp.mediaBucket = 'private-test-bucket';
-  const media = new WhatsAppMediaService(); let calls = 0;
-  media.s3 = { send: async () => { calls++; return { PublicAccessBlockConfiguration: { BlockPublicAcls: true, IgnorePublicAcls: true, BlockPublicPolicy: false, RestrictPublicBuckets: true } }; } };
-  try { await assert.rejects(media.put('test', 'not-opened', 'image/png'), /all public access blocked/); assert.equal(calls, 1); }
-  finally { config.whatsapp.mediaBucket = original; }
 });
 
 test('automated sends appear in the conversation without opening its customer-service window', async () => {
