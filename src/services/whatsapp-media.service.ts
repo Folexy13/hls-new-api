@@ -1,5 +1,5 @@
 import { injectable } from 'inversify';
-import { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand, GetPublicAccessBlockCommand } from '@aws-sdk/client-s3';
+import { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { createReadStream, createWriteStream } from 'fs';
 import { mkdtemp, rm, stat, readFile } from 'fs/promises';
@@ -48,19 +48,9 @@ export class RejectedMedia extends AppError {
 @injectable()
 export class WhatsAppMediaService {
   private s3 = new S3Client({ region: config.aws.region });
-  private privateBucketUntil = 0;
   private bucket() {
-    if (!config.whatsapp.mediaBucket) throw new AppError('Configure a private WHATSAPP_MEDIA_BUCKET', 503);
+    if (!config.whatsapp.mediaBucket) throw new AppError('Configure AWS_S3_BUCKET for attachment storage', 503);
     return config.whatsapp.mediaBucket;
-  }
-
-  private async ensurePrivateBucket() {
-    if (Date.now() < this.privateBucketUntil) return;
-    const result = await this.s3.send(new GetPublicAccessBlockCommand({ Bucket: this.bucket() }));
-    const settings = result.PublicAccessBlockConfiguration;
-    if (!settings?.BlockPublicAcls || !settings.IgnorePublicAcls || !settings.BlockPublicPolicy || !settings.RestrictPublicBuckets)
-      throw new AppError('WhatsApp media bucket must have all public access blocked', 503);
-    this.privateBucketUntil = Date.now() + 60000;
   }
 
   async temp() {
@@ -77,13 +67,11 @@ export class WhatsAppMediaService {
   }
 
   async put(key: string, path: string, mimeType: string) {
-    await this.ensurePrivateBucket();
     await this.s3.send(new PutObjectCommand({ Bucket: this.bucket(), Key: key, Body: createReadStream(path),
-      ContentType: mimeType, ServerSideEncryption: 'AES256', ContentLength: (await stat(path)).size }));
+      ContentType: mimeType, ContentLength: (await stat(path)).size }));
   }
 
   async fetch(key: string, path: string) {
-    await this.ensurePrivateBucket();
     const result = await this.s3.send(new GetObjectCommand({ Bucket: this.bucket(), Key: key }));
     if (!result.Body) throw new Error('Stored attachment is unavailable');
     await this.toFile(result.Body as NodeJS.ReadableStream, path);
@@ -92,7 +80,6 @@ export class WhatsAppMediaService {
   async remove(key: string) { await this.s3.send(new DeleteObjectCommand({ Bucket: this.bucket(), Key: key })); }
 
   async access(key: string, filename: string, mimeType: string, inline: boolean) {
-    await this.ensurePrivateBucket();
     return getSignedUrl(this.s3, new GetObjectCommand({ Bucket: this.bucket(), Key: key,
       ResponseContentType: mimeType, ResponseCacheControl: 'private, no-store',
       ResponseContentDisposition: `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(safeFilename(filename))}`,

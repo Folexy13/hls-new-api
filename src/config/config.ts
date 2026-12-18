@@ -19,7 +19,7 @@ export const config = {
     appSecret: process.env.META_APP_SECRET || '',
     phoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID || '',
     businessAccountId: process.env.WHATSAPP_BUSINESS_ACCOUNT_ID || '',
-    mediaBucket: process.env.WHATSAPP_MEDIA_BUCKET || '',
+    mediaBucket: process.env.AWS_S3_BUCKET?.trim() || process.env.WHATSAPP_MEDIA_BUCKET?.trim() || '',
     ffmpegPath: process.env.WHATSAPP_FFMPEG_PATH || 'ffmpeg',
     ffprobePath: process.env.WHATSAPP_FFPROBE_PATH || 'ffprobe',
     retentionDays: Math.min(3650, Math.max(1, Number(process.env.WHATSAPP_CHAT_RETENTION_DAYS) || 90)),

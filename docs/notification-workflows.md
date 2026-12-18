@@ -257,12 +257,14 @@ cannot create admins, and admin login does not forward tokens to external callba
    space for 100MB files and voice conversion. ClamAV is no longer used.
    The Docker image uses Node 22 on Debian for Linux binary compatibility and
    excludes host `node_modules` so Windows binaries cannot overwrite Linux ones.
-3. Create a **dedicated private S3 bucket** with all four Block Public Access
-   settings enabled. Do not reuse a public product-image bucket. The service
-   verifies those settings, uses AES256 server-side encryption and never sets a
-   public ACL. Provide the usual AWS SDK credentials/region. Required IAM access:
-   `s3:GetBucketPublicAccessBlock` on the bucket and `s3:GetObject`, `s3:PutObject`,
-   `s3:DeleteObject` on its `whatsapp/*` prefix. Add bucket lifecycle expiry for
+3. WhatsApp now reuses the existing uploads bucket from `AWS_S3_BUCKET`, with the
+   same AWS SDK credentials/region as other uploads. That setting takes priority
+   over `WHATSAPP_MEDIA_BUCKET`; the latter remains a fallback only when the shared
+   bucket setting is absent. Bucket-privacy probes and the dedicated-private-bucket
+   requirement have been removed. No ACL is added and bucket encryption defaults
+   are respected, matching the existing uploader. Required IAM access is
+   `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` on the `whatsapp/*` prefix;
+   `s3:GetBucketPublicAccessBlock` is no longer required. Add bucket lifecycle expiry for
    orphaned `whatsapp/pending/*` objects after one day and `whatsapp/validated/*`
    objects after the chosen retention period plus a safety margin. Preserve the
    same retention for legacy `whatsapp/clean/*` objects; legacy
@@ -289,7 +291,7 @@ WHATSAPP_PHONE_NUMBER_ID=<same-phone-number-id>
 WHATSAPP_BUSINESS_ACCOUNT_ID=<WABA-ID-for-approved-template-list>
 WHATSAPP_VERIFY_TOKEN=<existing-webhook-verify-token>
 META_APP_SECRET=<existing-app-secret>
-WHATSAPP_MEDIA_BUCKET=<dedicated-private-bucket>
+AWS_S3_BUCKET=<existing-upload-bucket>
 AWS_REGION=<bucket-region>
 AWS_ACCESS_KEY_ID=<restricted-service-identity>
 AWS_SECRET_ACCESS_KEY=<service-secret>
@@ -297,6 +299,10 @@ WHATSAPP_CHAT_RETENTION_DAYS=90
 ```
 
 Remove `WHATSAPP_CLAMSCAN_PATH` from Render; it is ignored by the backend.
+`WHATSAPP_MEDIA_BUCKET` can be removed when `AWS_S3_BUCKET` is configured.
+Changing the bucket does not copy existing objects. Attachments stored in a
+different bucket require a separate object transfer or a new upload; no automatic
+storage migration or database changes are performed by this code.
 `WHATSAPP_FFMPEG_PATH` and `WHATSAPP_FFPROBE_PATH` are optional absolute-path
 overrides for custom deployments. Remove them to use bundled binaries. Existing
 values `ffmpeg` and `ffprobe` also resolve to the bundled binaries, not system PATH.
@@ -334,20 +340,24 @@ link an HLS account only when unambiguous. Customer names and structured contact
 fields are rendered as text, never executable HTML.
 
 Media processing runs in the background, separate from webhook acknowledgement.
-Uploads first enter private pending storage; inbound media is retrieved server-side by
+Uploads first enter pending storage in the shared bucket; inbound media is retrieved server-side by
 Meta media ID. Download locations are restricted to Meta/CDN hosts without following
 redirects. Files are size-bounded, identified from actual bytes and codec-checked.
 Provider SHA256 hashes are verified when supplied. No antivirus scan runs; valid
 supported files are not rejected for malware detection or scanner availability.
 Incoming links remain message text and are not automatically fetched or scanned.
 Pending, processing, rejected, failed and expired files cannot be downloaded or
-sent. Legacy quarantined uploads are still processed. Files blocked specifically
+sent through the inbox. Legacy quarantined uploads are still processed. Files blocked specifically
 by old scanner errors are automatically retried by the worker; unrelated format
-or integrity rejections remain rejected. Private access
+or integrity rejections remain rejected. Application access
 requires an admin and issues a 60-second signed URL; document responses force
 download rather than executing inline. Reopen a media attachment if its URL expires.
 Removing antivirus scanning means malicious content is not detected. Never execute
 uploads on the server, and treat downloaded files and customer links as untrusted.
+If the shared bucket or its object prefix is publicly readable, direct S3 object
+links can bypass the application's admin checks and signed-link expiry. This code
+does not modify bucket policies or prevent that exposure. Do not describe files
+in a public bucket as private, and avoid sharing sensitive customer documents there.
 
 | Category | Supported format / constraint |
 | --- | --- |
@@ -406,8 +416,9 @@ production use, especially for health-related customer content.
 
 Backend: add `tests/admin-inbox.test.cjs` to the test command above. It covers API
 authorization, incoming categories, deduplication, template structure, ownership,
-closed windows, send ambiguity, scanner-blocked legacy recovery, actual file signatures, private
-bucket enforcement and real FFmpeg/FFprobe voice/video codec checks. Codec tests
+closed windows, send ambiguity, scanner-blocked legacy recovery, actual file signatures
+and real FFmpeg/FFprobe voice/video codec checks. Shared-bucket selection and
+storage operations are covered by `tests/whatsapp-media-storage.test.cjs`. Codec tests
 use the same bundled production binaries and generated sample media, without
 mocking antivirus or replacing the executable paths with test-only binaries.
 `tests/whatsapp-media-tools.test.cjs` checks production dependency/lockfile entries,
