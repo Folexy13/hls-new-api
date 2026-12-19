@@ -179,7 +179,7 @@ export class WhatsAppInboxService {
     if (count >= 20) throw new AppError('Too many pending uploads; wait for processing', 429);
     const attachmentId = randomUUID(), key = `whatsapp/pending/${attachmentId}`;
     let storageKey: string;
-    try { storageKey = await this.media.put(key, file.path, 'application/octet-stream'); }
+    try { storageKey = await this.media.put(key, file.path, file.mimetype, file.originalname); }
     catch (error) { throw new AdminDiagnosticError(error, 'storage_upload'); }
     try {
       return await this.prisma.$transaction(async tx => {
