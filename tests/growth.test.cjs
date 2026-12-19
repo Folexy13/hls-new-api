@@ -124,5 +124,13 @@ test('HTTP routes enforce current admin role; exports and mutations require auth
     const nonAdminPost = await fetch(`${base}/social-snapshots`, { method: 'POST', headers: { 'X-Test-User': '2', 'Content-Type': 'application/json' }, body: '{}' });
     assert.equal(nonAdminPost.status, 403);
     assert.equal(h.recorded.length, 1);
+    h.db.$queryRaw = async () => { throw Object.assign(new Error('SECRET SQL mysql://private:password@host'), { code: 'P2010', meta: { code: '1146' } }); };
+    const failed = await fetch(`${base}?start=${range.start}&end=${range.end}`, { headers: { 'X-Test-User': '1' } });
+    const diagnostic = await failed.json();
+    assert.equal(failed.status, 503);
+    assert.equal(diagnostic.diagnostic.stage, 'growth_query');
+    assert.equal(diagnostic.diagnostic.code, 'P2010');
+    assert.equal(diagnostic.diagnostic.databaseCode, '1146');
+    assert.doesNotMatch(JSON.stringify(diagnostic), /SECRET|password|mysql:\/\//);
   } finally { await new Promise(resolve => server.close(resolve)); }
 });

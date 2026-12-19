@@ -300,6 +300,60 @@ test('incoming attachments stay unavailable through the inbox until format valid
   }
 });
 
+test('attachment failures retain safe stage diagnostics through the admin attachment endpoint', async () => {
+  for (const stage of ['meta_download', 'storage_download', 'media_validation', 'storage_upload', 'temporary_storage']) {
+    const h = harness(), id = randomUUID();
+    h.state.attachments.push({ id, conversationId: 1, messageId: 20, mediaId: 'inbound-media',
+      storageKey: stage === 'storage_download' ? 'test-source' : null,
+      kind: 'image', filename: 'test.png', mimeType: 'image/png', status: 'pending', attemptCount: 0, nextAttemptAt: new Date(0) });
+    const fail = async () => { throw Object.assign(new Error('SECRET https://private.invalid/?token=secret /private/server/path'), {
+      name: 'AccessDenied', response: { status: 403, data: { error: { code: 190, message: 'SECRET' } } },
+      config: { headers: { Authorization: 'Bearer SECRET' } },
+    }); };
+    if (stage === 'meta_download') h.cloud.download = fail;
+    if (stage === 'storage_download') h.media.fetch = fail;
+    if (stage === 'media_validation') h.media.validate = fail;
+    if (stage === 'storage_upload') h.media.put = fail;
+    if (stage === 'temporary_storage') h.media.temp = fail;
+    await h.worker.processAttachments();
+    const result = await h.inbox.attachment(1, id);
+    const diagnostic = JSON.parse(result.error.split(' Diagnostic: ')[1]);
+    assert.equal(diagnostic.stage, stage); assert.equal(diagnostic.code, 'AccessDenied');
+    assert.equal(diagnostic.httpStatus, 403); assert.equal(diagnostic.providerCode, 190);
+    assert.doesNotMatch(result.error, /SECRET|private\.invalid|server\/path|Authorization/);
+    assert.equal(result.status, 'pending');
+  }
+});
+
+test('upload failures expose only safe diagnostics and preserve the original storage failure', async () => {
+  const h = harness();
+  h.media.put = async () => { throw Object.assign(new Error('secret credentials'), { name: 'CredentialsProviderError' }); };
+  await assert.rejects(h.inbox.upload(1, 1, { path: 'test', originalname: 'test.png', mimetype: 'image/png' }, { kind: 'image' }), error => {
+    assert.equal(error.diagnostic.stage, 'storage_upload');
+    assert.equal(error.diagnostic.code, 'CredentialsProviderError');
+    assert.doesNotMatch(JSON.stringify(error), /secret credentials/); return true;
+  });
+});
+
+test('admin upload HTTP failures include safe diagnostics without a debug environment flag', async () => {
+  const h = harness(), guard = new AuthGuard(), app = express();
+  h.media.put = async () => { throw Object.assign(new Error('Bearer SECRET https://private.invalid'), { name: 'AccessDenied' }); };
+  app.use('/api', createAdminInboxRoutes({ get: type => type === AuthGuard ? guard : h.inbox }));
+  const server = app.listen(0, '127.0.0.1'); await new Promise(resolve => server.once('listening', resolve));
+  try {
+    const base = `http://127.0.0.1:${server.address().port}/api/conversations/1/attachments`;
+    const data = new FormData(); data.append('file', new Blob(['test']), 'test.png'); data.append('kind', 'image');
+    const response = await fetch(base, { method: 'POST', body: data,
+      headers: { Authorization: `Bearer ${jwt.sign({ userId: 1, role: 'admin' }, config.jwtSecret)}` } });
+    const body = await response.json();
+    assert.equal(response.status, 503); assert.equal(body.diagnostic.stage, 'storage_upload');
+    assert.equal(body.diagnostic.code, 'AccessDenied');
+    assert.doesNotMatch(JSON.stringify(body), /SECRET|private\.invalid/);
+    const unauthenticated = await fetch(base, { method: 'POST' });
+    assert.equal(unauthenticated.status, 401); assert.equal((await unauthenticated.json()).diagnostic, undefined);
+  } finally { await new Promise(resolve => server.close(resolve)); }
+});
+
 test('scanner-blocked attachments are retried without reviving format rejections; legacy queued uploads still process', async () => {
   const h = harness();
   for (const [index, status, error] of [

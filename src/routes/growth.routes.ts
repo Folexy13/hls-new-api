@@ -5,6 +5,8 @@ import { ZodError } from 'zod';
 import { AuthGuard } from '../middlewares/auth.guard';
 import { AuthenticatedRequest } from '../types/auth.types';
 import { ResponseUtil } from '../utilities/response.utility';
+import { AppError } from '../utilities/errors';
+import { respondAdminDiagnostic } from '../utilities/admin-diagnostics.utility';
 import { GrowthService, growthCsv, growthRange, socialSnapshotInput } from '../services/growth.service';
 
 export function createGrowthRoutes(container: Container) {
@@ -18,6 +20,7 @@ export function createGrowthRoutes(container: Container) {
   const run = (fn: (req: Request, res: Response) => Promise<unknown>) => async (req: Request, res: Response, next: NextFunction) => {
     try { await fn(req, res); } catch (error) {
       if (error instanceof ZodError) return ResponseUtil.error(res, 'Choose valid dates (up to 366 days) or valid snapshot details.', 400);
+      if (!(error instanceof AppError) || error.statusCode >= 500) return respondAdminDiagnostic(res, error, 'growth_query');
       next(error);
     }
   };
