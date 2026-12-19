@@ -33,7 +33,7 @@ function fixture() {
       if (query.includes('FROM Payment WHERE')) return [
         { day: '2026-10-31', count: 3n, kobo: 120000n }, { day: '2026-11-01', count: 2n, kobo: 100000n },
       ];
-      if (query.includes('FROM VoucherLedger')) return [{ claims: 1n, previousClaims: 2n, credits: 100000n, movement: 100000n }];
+      if (query.includes('FROM VoucherLedger')) return [{ claims: 1n, previousClaims: 2n, credits: 100000n, redeemed: 40000n, movement: 60000n }];
       if (query.includes('FROM Supplement')) return [{ status: 'in_stock', count: 4n }, { status: 'inactive', count: 3n }, { status: 'out_of_stock', count: 2n }];
       if (query.includes('FROM User u')) return [{ registered: 4n, assessed: 3n, connected: 2n, purchased: 1n }];
       throw new Error('Unexpected analytics query');
@@ -62,11 +62,11 @@ test('overview computes real totals, daily/cumulative growth, equal-period compa
   assert.ok(h.queries.some(row => row.values.some(value => value instanceof Date && value.toISOString() === '2026-10-31T23:00:00.000Z')));
   assert.ok(h.queries.some(row => row.values.some(value => value instanceof Date && value.toISOString() === '2026-11-03T23:00:00.000Z')));
 });
-test('missing snapshots/redemption are unavailable, zero followers are a real zero, stale snapshots have no change', async () => {
+test('missing snapshots are unavailable, zero followers are a real zero, stale snapshots have no change, redemption is connected', async () => {
   const data = await fixture().service.overview(range);
   assert.equal(data.social[0].change, 10); assert.equal(data.social[1].followers, 0);
   assert.equal(data.social[1].change, null); assert.equal(data.social[2].followers, null);
-  assert.equal(data.voucher.redeemedKobo, null); assert.equal(data.voucher.redemptionAvailable, false);
+  assert.equal(data.voucher.redeemedKobo, 40000); assert.equal(data.voucher.redemptionAvailable, true);
   assert.equal(data.voucher.approvedFollows, 7); assert.notEqual(data.social[0].followers, data.voucher.approvedFollows);
 });
 test('SQL is parameterized, paid metrics exclude refunds/non-NGN and pharmacy requires acceptance', async () => {
@@ -81,7 +81,7 @@ test('SQL is parameterized, paid metrics exclude refunds/non-NGN and pharmacy re
 test('CSV is aggregate-only, quoted, has no PII and explicitly labels unavailable and currency units', async () => {
   const data = await fixture().service.overview(range), csv = growthCsv(data);
   assert.match(csv, /Gross sales \(kobo; not HLS revenue\)/);
-  assert.match(csv, /"Redeemed voucher amount","Unavailable"/);
+  assert.match(csv, /"Redeemed voucher amount \(kobo\)","40000"/);
   assert.match(csv, /"2026-11-01","1","11","0","1"/);
   assert.doesNotMatch(csv, /password|email|phone|handle|token/i);
 });
