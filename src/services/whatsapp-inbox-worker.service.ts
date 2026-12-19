@@ -4,6 +4,7 @@ import { config } from '../config/config';
 import { AppError } from '../utilities/errors';
 import { RejectedMedia } from './whatsapp-media.service';
 import { WhatsAppInboxService } from './whatsapp-inbox.service';
+import { adminDiagnostic } from '../utilities/admin-diagnostics.utility';
 
 @injectable()
 export class WhatsAppInboxWorker {
@@ -35,28 +36,35 @@ export class WhatsAppInboxWorker {
         data: { status: 'processing', lockedAt: now, claimToken, attemptCount: { increment: 1 } } });
       if (!claim.count) continue;
       const owned = { id: row.id, claimToken, status: 'processing' };
-      const temp = await media.temp();
+      let stage = 'temporary_storage';
+      let temp: Awaited<ReturnType<typeof media.temp>> | undefined;
       try {
-        if (row.storageKey) await media.fetch(row.storageKey, temp.path);
+        temp = await media.temp();
+        if (row.storageKey) { stage = 'storage_download'; await media.fetch(row.storageKey, temp.path); }
         else if (row.mediaId) {
+          stage = 'meta_download';
           const response = await cloud.download(row.mediaId);
+          stage = 'temporary_write';
           await media.toFile(response.data, temp.path);
         } else throw new RejectedMedia('No attachment source available');
+        stage = 'media_validation';
         const validated = await media.validate(temp.path, row.kind, row.mimeType, row.filename, row.recording);
         if (row.sha256 && !row.recording && row.sha256 !== validated.sha256) throw new RejectedMedia('Attachment integrity verification failed');
         const key = `whatsapp/validated/${row.id}`;
-        await media.put(key, validated.path, validated.mimeType);
+        stage = 'storage_upload';
+        const storageKey = await media.put(key, validated.path, validated.mimeType);
+        stage = 'attachment_record';
         const saved = await prisma.whatsAppAttachment.updateMany({ where: owned, data: {
-          status: 'ready', storageKey: key, filename: validated.filename, mimeType: validated.mimeType,
+          status: 'ready', storageKey, filename: validated.filename, mimeType: validated.mimeType,
           byteSize: validated.byteSize, sha256: validated.sha256, error: null, claimToken: null, lockedAt: null,
         } });
-        if (saved.count && row.storageKey && row.storageKey !== key) await media.remove(row.storageKey);
+        if (saved.count && row.storageKey && row.storageKey !== storageKey) await media.remove(row.storageKey);
       } catch (error) {
         await prisma.whatsAppAttachment.updateMany({ where: owned, data: { status: error instanceof RejectedMedia ? 'rejected' : row.attemptCount + 1 >= 3 ? 'failed' : 'pending',
-          error: error instanceof AppError ? error.message : 'Attachment processing failed; check server dependencies and storage configuration',
+          error: `${error instanceof AppError ? error.message : 'Attachment processing failed.'} Diagnostic: ${JSON.stringify(adminDiagnostic(error, stage))}`,
           nextAttemptAt: new Date(Date.now() + 60000 * 2 ** row.attemptCount), lockedAt: null, claimToken: null,
         } });
-      } finally { await temp.cleanup(); }
+      } finally { await temp?.cleanup(); }
     }
     await prisma.whatsAppAttachment.updateMany({ where: { status: 'processing', attemptCount: { gte: 3 }, lockedAt: { lt: stale } },
       data: { status: 'failed', error: 'Attachment processing lease expired', lockedAt: null, claimToken: null } });

@@ -1,5 +1,5 @@
 import { injectable } from 'inversify';
-import { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand } from '@aws-sdk/client-s3';
+import { S3Client, GetObjectCommand, DeleteObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { createReadStream, createWriteStream } from 'fs';
 import { mkdtemp, rm, stat, readFile } from 'fs/promises';
@@ -15,10 +15,12 @@ import { config } from '../config/config';
 import { AppError } from '../utilities/errors';
 import { safeFilename } from '../utilities/whatsapp-inbox.utility';
 import { mediaExecutable } from '../utilities/whatsapp-media-executable.utility';
+import { cloudinaryService } from '../utilities/cloudinary.utility';
+import axios from 'axios';
 
 const exec = promisify(execFile);
 // Preserve native import for the ESM-only parser in this CommonJS backend.
-const loadFileType = new Function('return import("file-type")') as () => Promise<{ fileTypeFromFile(path: string): Promise<{ mime: string } | undefined> }>;
+const loadFileType = new Function('return import("file-type")') as () => Promise<{ fileTypeFromFile(path: string): Promise<{ mime: string; ext: string } | undefined> }>;
 const MB = 1024 * 1024;
 export const MEDIA_TYPES: Record<string, { kind: string; extension: string; limit: number }> = {
   'image/jpeg': { kind: 'image', extension: 'jpg', limit: 5 * MB },
@@ -47,7 +49,12 @@ export class RejectedMedia extends AppError {
 
 @injectable()
 export class WhatsAppMediaService {
+  private cloud = cloudinaryService;
   private s3 = new S3Client({ region: config.aws.region });
+  isConfigured() { return this.cloud.isConfigured(); }
+  private cloudReady() {
+    if (!this.isConfigured()) throw new AppError('Configure CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET for attachments', 503, 'CLOUDINARY_NOT_CONFIGURED');
+  }
   private bucket() {
     if (!config.whatsapp.mediaBucket) throw new AppError('Configure AWS_S3_BUCKET for attachment storage', 503);
     return config.whatsapp.mediaBucket;
@@ -66,20 +73,52 @@ export class WhatsAppMediaService {
     } }), createWriteStream(path, { flags: 'wx' }));
   }
 
-  async put(key: string, path: string, mimeType: string) {
-    await this.s3.send(new PutObjectCommand({ Bucket: this.bucket(), Key: key, Body: createReadStream(path),
-      ContentType: mimeType, ContentLength: (await stat(path)).size }));
+  async put(key: string, path: string, mimeType: string, filename?: string) {
+    this.cloudReady();
+    const mime = mimeType.split(';', 1)[0].trim().toLowerCase();
+    // Staged browser recordings need their container extension before conversion to OPUS.
+    let extension: string | undefined = MEDIA_TYPES[mime]?.extension || ({
+      'audio/webm': 'webm', 'video/webm': 'webm', 'audio/x-m4a': 'm4a', 'audio/opus': 'ogg',
+    } as Record<string, string>)[mime];
+    if (!extension) {
+      const detected = await (await loadFileType()).fileTypeFromFile(path);
+      extension = detected && (MEDIA_TYPES[detected.mime]?.extension || (detected.ext === 'webm' ? 'webm' : undefined));
+      if (!extension && !detected && extname(filename || '').toLowerCase() === '.txt') extension = 'txt';
+    }
+    if (!extension) throw new RejectedMedia('Unsupported attachment format');
+    const publicId = await this.cloud.uploadOriginal(path, `${key}.${extension}`);
+    return `cloudinary:${publicId}`;
   }
 
   async fetch(key: string, path: string) {
+    if (key.startsWith('cloudinary:')) {
+      this.cloudReady();
+      const response = await axios.get(this.cloud.originalDownloadUrl(key.slice(11)), {
+        responseType: 'stream', timeout: 120000, maxRedirects: 0,
+      });
+      await this.toFile(response.data, path);
+      return;
+    }
+    // Legacy references remain readable; all new writes go to Cloudinary.
     const result = await this.s3.send(new GetObjectCommand({ Bucket: this.bucket(), Key: key }));
     if (!result.Body) throw new Error('Stored attachment is unavailable');
     await this.toFile(result.Body as NodeJS.ReadableStream, path);
   }
 
-  async remove(key: string) { await this.s3.send(new DeleteObjectCommand({ Bucket: this.bucket(), Key: key })); }
+  async remove(key: string) {
+    if (key.startsWith('cloudinary:')) {
+      this.cloudReady();
+      await this.cloud.deleteOriginal(key.slice(11));
+      return;
+    }
+    await this.s3.send(new DeleteObjectCommand({ Bucket: this.bucket(), Key: key }));
+  }
 
   async access(key: string, filename: string, mimeType: string, inline: boolean) {
+    if (key.startsWith('cloudinary:')) {
+      this.cloudReady();
+      return this.cloud.originalDownloadUrl(key.slice(11), inline);
+    }
     return getSignedUrl(this.s3, new GetObjectCommand({ Bucket: this.bucket(), Key: key,
       ResponseContentType: mimeType, ResponseCacheControl: 'private, no-store',
       ResponseContentDisposition: `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(safeFilename(filename))}`,

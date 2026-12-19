@@ -20,6 +20,30 @@ export interface CloudinaryUploadResult {
 }
 
 export class CloudinaryService {
+  isConfigured(): boolean {
+    return Boolean(config.cloudinary.cloudName && config.cloudinary.apiKey && config.cloudinary.apiSecret);
+  }
+
+  // Chat originals must not use the product image resizing/quality transformations.
+  async uploadOriginal(path: string, publicId: string): Promise<string> {
+    const result = await cloudinary.uploader.upload(path, {
+      public_id: publicId, resource_type: 'raw', type: 'authenticated',
+      overwrite: true, timeout: 120000,
+    });
+    return result.public_id;
+  }
+
+  originalDownloadUrl(publicId: string, inline = true): string {
+    return cloudinary.utils.private_download_url(publicId, '', {
+      resource_type: 'raw', type: 'authenticated', attachment: !inline,
+      expires_at: Math.floor(Date.now() / 1000) + 60,
+    });
+  }
+
+  async deleteOriginal(publicId: string): Promise<void> {
+    await cloudinary.uploader.destroy(publicId, { resource_type: 'raw', type: 'authenticated', invalidate: true });
+  }
+
   /**
    * Upload a file buffer to Cloudinary
    * @param file Express.Multer.File object

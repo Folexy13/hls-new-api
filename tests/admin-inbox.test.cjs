@@ -88,7 +88,7 @@ function harness() {
   const cloud = { templates: async () => [{ name: 'test_template', language: 'en', status: 'APPROVED', components: [
     { type: 'BODY', text: 'Hello {{1}}' }, { type: 'BUTTONS', buttons: [{ type: 'URL', text: 'Open', url: 'https://example.invalid/{{1}}' }] },
   ] }], upload: async () => 'media-outbound', download: async () => ({ data: {} }), send: async payload => { calls.push(payload); return 'wamid.outbound'; } };
-  const media = { temp: async () => ({ path: 'test-only', cleanup: async () => {} }), put: async () => {}, fetch: async () => {}, remove: async () => {}, toFile: async () => {},
+  const media = { isConfigured: () => true, temp: async () => ({ path: 'test-only', cleanup: async () => {} }), put: async key => `cloudinary:${key}.bin`, fetch: async () => {}, remove: async () => {}, toFile: async () => {},
     validate: async () => ({ path: 'clean-file', filename: 'test.png', mimeType: 'image/png', byteSize: 100, sha256: '0'.repeat(64) }), access: async () => 'https://private.example.invalid/signed' };
   const inbox = new WhatsAppInboxService(db, cloud, media), worker = new WhatsAppInboxWorker(inbox);
   return { db, state, cloud, media, inbox, worker, calls };
@@ -300,6 +300,60 @@ test('incoming attachments stay unavailable through the inbox until format valid
   }
 });
 
+test('attachment failures retain safe stage diagnostics through the admin attachment endpoint', async () => {
+  for (const stage of ['meta_download', 'storage_download', 'media_validation', 'storage_upload', 'temporary_storage']) {
+    const h = harness(), id = randomUUID();
+    h.state.attachments.push({ id, conversationId: 1, messageId: 20, mediaId: 'inbound-media',
+      storageKey: stage === 'storage_download' ? 'test-source' : null,
+      kind: 'image', filename: 'test.png', mimeType: 'image/png', status: 'pending', attemptCount: 0, nextAttemptAt: new Date(0) });
+    const fail = async () => { throw Object.assign(new Error('SECRET https://private.invalid/?token=secret /private/server/path'), {
+      name: 'AccessDenied', response: { status: 403, data: { error: { code: 190, message: 'SECRET' } } },
+      config: { headers: { Authorization: 'Bearer SECRET' } },
+    }); };
+    if (stage === 'meta_download') h.cloud.download = fail;
+    if (stage === 'storage_download') h.media.fetch = fail;
+    if (stage === 'media_validation') h.media.validate = fail;
+    if (stage === 'storage_upload') h.media.put = fail;
+    if (stage === 'temporary_storage') h.media.temp = fail;
+    await h.worker.processAttachments();
+    const result = await h.inbox.attachment(1, id);
+    const diagnostic = JSON.parse(result.error.split(' Diagnostic: ')[1]);
+    assert.equal(diagnostic.stage, stage); assert.equal(diagnostic.code, 'AccessDenied');
+    assert.equal(diagnostic.httpStatus, 403); assert.equal(diagnostic.providerCode, 190);
+    assert.doesNotMatch(result.error, /SECRET|private\.invalid|server\/path|Authorization/);
+    assert.equal(result.status, 'pending');
+  }
+});
+
+test('upload failures expose only safe diagnostics and preserve the original storage failure', async () => {
+  const h = harness();
+  h.media.put = async () => { throw Object.assign(new Error('secret credentials'), { name: 'CredentialsProviderError' }); };
+  await assert.rejects(h.inbox.upload(1, 1, { path: 'test', originalname: 'test.png', mimetype: 'image/png' }, { kind: 'image' }), error => {
+    assert.equal(error.diagnostic.stage, 'storage_upload');
+    assert.equal(error.diagnostic.code, 'CredentialsProviderError');
+    assert.doesNotMatch(JSON.stringify(error), /secret credentials/); return true;
+  });
+});
+
+test('admin upload HTTP failures include safe diagnostics without a debug environment flag', async () => {
+  const h = harness(), guard = new AuthGuard(), app = express();
+  h.media.put = async () => { throw Object.assign(new Error('Bearer SECRET https://private.invalid'), { name: 'AccessDenied' }); };
+  app.use('/api', createAdminInboxRoutes({ get: type => type === AuthGuard ? guard : h.inbox }));
+  const server = app.listen(0, '127.0.0.1'); await new Promise(resolve => server.once('listening', resolve));
+  try {
+    const base = `http://127.0.0.1:${server.address().port}/api/conversations/1/attachments`;
+    const data = new FormData(); data.append('file', new Blob(['test']), 'test.png'); data.append('kind', 'image');
+    const response = await fetch(base, { method: 'POST', body: data,
+      headers: { Authorization: `Bearer ${jwt.sign({ userId: 1, role: 'admin' }, config.jwtSecret)}` } });
+    const body = await response.json();
+    assert.equal(response.status, 503); assert.equal(body.diagnostic.stage, 'storage_upload');
+    assert.equal(body.diagnostic.code, 'AccessDenied');
+    assert.doesNotMatch(JSON.stringify(body), /SECRET|private\.invalid/);
+    const unauthenticated = await fetch(base, { method: 'POST' });
+    assert.equal(unauthenticated.status, 401); assert.equal((await unauthenticated.json()).diagnostic, undefined);
+  } finally { await new Promise(resolve => server.close(resolve)); }
+});
+
 test('scanner-blocked attachments are retried without reviving format rejections; legacy queued uploads still process', async () => {
   const h = harness();
   for (const [index, status, error] of [
@@ -313,7 +367,7 @@ test('scanner-blocked attachments are retried without reviving format rejections
   await h.worker.processAttachments();
   assert.deepEqual(h.state.attachments.map(file => file.status), ['ready', 'ready', 'rejected', 'ready']);
   assert.equal(h.state.attachments[0].attemptCount, 1);
-  assert.equal(h.state.attachments[0].storageKey, 'whatsapp/validated/legacy-1');
+  assert.equal(h.state.attachments[0].storageKey, 'cloudinary:whatsapp/validated/legacy-1.bin');
 });
 
 test('uploaded documents use pending processing, not antivirus quarantine', async () => {
@@ -322,7 +376,35 @@ test('uploaded documents use pending processing, not antivirus quarantine', asyn
     const file = join(directory, 'document.txt'); await writeFile(file, 'A document');
     const result = await h.inbox.upload(1, 1, { path: file, originalname: 'document.txt', mimetype: 'text/plain' }, { kind: 'document' });
     assert.equal(result.status, 'pending');
-    assert.ok(h.state.attachments[0].storageKey.startsWith('whatsapp/pending/'));
+    assert.ok(h.state.attachments[0].storageKey.startsWith('cloudinary:whatsapp/pending/'));
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test('outgoing attachment lifecycle preserves Cloudinary references through processing and Meta submission', async () => {
+  const h = harness(), directory = await mkdtemp(join(tmpdir(), 'hls-cloudinary-lifecycle-'));
+  const fetched = [], removed = [];
+  h.media.fetch = async key => { fetched.push(key); };
+  h.media.remove = async key => { removed.push(key); };
+  h.media.put = async (key, _path, mime, filename) => {
+    assert.equal(mime, 'image/png');
+    if (key.includes('/pending/')) assert.equal(filename, 'image.png');
+    return `cloudinary:${key}.png`;
+  };
+  try {
+    const path = join(directory, 'image.png'); await writeFile(path, 'test bytes');
+    const uploaded = await h.inbox.upload(1, 1, { path, originalname: 'image.png', mimetype: 'image/png' }, { kind: 'image' });
+    const pendingKey = h.state.attachments[0].storageKey;
+    assert.match(pendingKey, /^cloudinary:whatsapp\/pending\//);
+    await h.worker.processAttachments();
+    const ready = h.state.attachments[0];
+    assert.equal(ready.status, 'ready');
+    assert.match(ready.storageKey, /^cloudinary:whatsapp\/validated\//);
+    assert.ok(removed.includes(pendingKey));
+    await h.inbox.enqueue(1, 1, { requestId: randomUUID(), kind: 'image', attachmentId: uploaded.id });
+    await h.worker.processMessages();
+    assert.equal(h.state.messages[0].status, 'accepted');
+    assert.equal(h.calls[0].image.id, 'media-outbound');
+    assert.deepEqual(fetched, [pendingKey, ready.storageKey]);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 

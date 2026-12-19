@@ -9,10 +9,10 @@ import { AuthGuard } from '../middlewares/auth.guard';
 import { AuthenticatedRequest } from '../types/auth.types';
 import { ResponseUtil } from '../utilities/response.utility';
 import { AppError } from '../utilities/errors';
+import { AdminDiagnosticError, respondAdminDiagnostic } from '../utilities/admin-diagnostics.utility';
 import { graphConfig, WHATSAPP_CONFIGURATION_ERRORS } from '../utilities/whatsapp-inbox.utility';
 import { logError } from '../utilities/safe-logger.utility';
 import { WhatsAppInboxService } from '../services/whatsapp-inbox.service';
-import { config } from '../config/config';
 
 export function createAdminInboxRoutes(container: Container) {
   const router = Router(), inbox = container.get(WhatsAppInboxService);
@@ -22,6 +22,7 @@ export function createAdminInboxRoutes(container: Container) {
     res.setHeader('Cache-Control', 'no-store'); res.setHeader('Referrer-Policy', 'no-referrer');
     try { await fn(req, res); } catch (error) {
       if (error instanceof ZodError) return ResponseUtil.error(res, 'Invalid inbox request', 400);
+      if (error instanceof AdminDiagnosticError) return respondAdminDiagnostic(res, error, 'attachment_upload');
       if (error instanceof AppError && Object.prototype.hasOwnProperty.call(WHATSAPP_CONFIGURATION_ERRORS, error.code)) {
         logError('Admin inbox configuration invalid', error);
         return res.status(503).json({ success: false, message: WHATSAPP_CONFIGURATION_ERRORS[error.code], error: { code: error.code } });
@@ -31,7 +32,7 @@ export function createAdminInboxRoutes(container: Container) {
   };
   router.use(container.get(AuthGuard).verify());
   router.use(async (req, _res, next) => { try { await inbox.authorize(actor(req)); next(); } catch (error) { next(error); } });
-  router.get('/access', run(async (_req, res) => ResponseUtil.success(res, { allowed: true, storageConfigured: Boolean(config.whatsapp.mediaBucket) })));
+  router.get('/access', run(async (_req, res) => ResponseUtil.success(res, { allowed: true, storageConfigured: inbox.media.isConfigured() })));
   router.get('/admins', run(async (_req, res) => ResponseUtil.success(res, { items: await inbox.prisma.user.findMany({ where: { role: 'admin' },
     select: { id: true, firstName: true, lastName: true }, orderBy: { id: 'asc' }, take: 100 }) })));
   router.get('/templates', run(async (_req, res) => ResponseUtil.success(res, { items: await inbox.templates() })));
