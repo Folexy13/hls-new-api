@@ -385,6 +385,11 @@ test('outgoing attachment lifecycle preserves Cloudinary references through proc
   const fetched = [], removed = [];
   h.media.fetch = async key => { fetched.push(key); };
   h.media.remove = async key => { removed.push(key); };
+  h.media.put = async (key, _path, mime, filename) => {
+    assert.equal(mime, 'image/png');
+    if (key.includes('/pending/')) assert.equal(filename, 'image.png');
+    return `cloudinary:${key}.png`;
+  };
   try {
     const path = join(directory, 'image.png'); await writeFile(path, 'test bytes');
     const uploaded = await h.inbox.upload(1, 1, { path, originalname: 'image.png', mimetype: 'image/png' }, { kind: 'image' });

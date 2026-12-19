@@ -82,7 +82,7 @@ test('new attachments of every kind use Cloudinary references and preserve sourc
   const directory = await mkdtemp(join(tmpdir(), 'hls-cloudinary-storage-'));
   try {
     const source = join(directory, 'source'); await writeFile(source, bytes);
-    for (const [mime, extension] of [['image/jpeg', 'jpg'], ['video/mp4', 'mp4'], ['audio/ogg', 'ogg'], ['application/pdf', 'pdf'], ['image/webp', 'webp'], ['application/octet-stream', 'bin']]) {
+    for (const [mime, extension] of [['image/jpeg', 'jpg'], ['video/mp4', 'mp4'], ['audio/ogg', 'ogg'], ['application/pdf', 'pdf'], ['image/webp', 'webp'], ['audio/webm;codecs=opus', 'webm']]) {
       const key = await media.put('whatsapp/validated/test', source, mime);
       assert.equal(key, `cloudinary:whatsapp/validated/test.${extension}`);
       const target = join(directory, `download.${extension}`);
@@ -92,6 +92,24 @@ test('new attachments of every kind use Cloudinary references and preserve sourc
       assert.ok(calls.some(call => call[0] === 'delete' && call[1] === key.slice(11)));
     }
   } finally { axios.get = get; media.s3.destroy(); await rm(directory, { recursive: true, force: true }); }
+});
+
+test('generic MIME uploads detect PNG/PDF extensions and never use the blocked bin fallback', async () => {
+  const media = new WhatsAppMediaService(), uploads = [];
+  media.cloud = { isConfigured: () => true, uploadOriginal: async (_path, id) => { uploads.push(id); return id; } };
+  const directory = await mkdtemp(join(tmpdir(), 'hls-cloudinary-extension-'));
+  try {
+    const png = join(directory, 'image'), pdf = join(directory, 'document'), text = join(directory, 'text');
+    await writeFile(png, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/V1sAAAAASUVORK5CYII=', 'base64'));
+    await writeFile(pdf, '%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF');
+    await writeFile(text, 'Plain text content long enough for format detection.');
+    assert.equal(await media.put('whatsapp/pending/image', png, 'application/octet-stream', 'image.bin'), 'cloudinary:whatsapp/pending/image.png');
+    assert.equal(await media.put('whatsapp/pending/document', pdf, 'application/octet-stream', 'document.bin'), 'cloudinary:whatsapp/pending/document.pdf');
+    assert.equal(await media.put('whatsapp/pending/text', text, 'application/octet-stream', 'document.txt'), 'cloudinary:whatsapp/pending/text.txt');
+    await assert.rejects(media.put('whatsapp/pending/unknown', text, 'application/octet-stream', 'unknown.bin'), /Unsupported attachment format/);
+    assert.equal(uploads.length, 3);
+    assert.ok(uploads.every(id => !id.endsWith('.bin')));
+  } finally { media.s3.destroy(); await rm(directory, { recursive: true, force: true }); }
 });
 
 test('Cloudinary original helpers avoid image transformations and sign expiring raw downloads', async () => {

@@ -20,7 +20,7 @@ import axios from 'axios';
 
 const exec = promisify(execFile);
 // Preserve native import for the ESM-only parser in this CommonJS backend.
-const loadFileType = new Function('return import("file-type")') as () => Promise<{ fileTypeFromFile(path: string): Promise<{ mime: string } | undefined> }>;
+const loadFileType = new Function('return import("file-type")') as () => Promise<{ fileTypeFromFile(path: string): Promise<{ mime: string; ext: string } | undefined> }>;
 const MB = 1024 * 1024;
 export const MEDIA_TYPES: Record<string, { kind: string; extension: string; limit: number }> = {
   'image/jpeg': { kind: 'image', extension: 'jpg', limit: 5 * MB },
@@ -73,9 +73,19 @@ export class WhatsAppMediaService {
     } }), createWriteStream(path, { flags: 'wx' }));
   }
 
-  async put(key: string, path: string, mimeType: string) {
+  async put(key: string, path: string, mimeType: string, filename?: string) {
     this.cloudReady();
-    const extension = MEDIA_TYPES[mimeType]?.extension || 'bin';
+    const mime = mimeType.split(';', 1)[0].trim().toLowerCase();
+    // Staged browser recordings need their container extension before conversion to OPUS.
+    let extension: string | undefined = MEDIA_TYPES[mime]?.extension || ({
+      'audio/webm': 'webm', 'video/webm': 'webm', 'audio/x-m4a': 'm4a', 'audio/opus': 'ogg',
+    } as Record<string, string>)[mime];
+    if (!extension) {
+      const detected = await (await loadFileType()).fileTypeFromFile(path);
+      extension = detected && (MEDIA_TYPES[detected.mime]?.extension || (detected.ext === 'webm' ? 'webm' : undefined));
+      if (!extension && !detected && extname(filename || '').toLowerCase() === '.txt') extension = 'txt';
+    }
+    if (!extension) throw new RejectedMedia('Unsupported attachment format');
     const publicId = await this.cloud.uploadOriginal(path, `${key}.${extension}`);
     return `cloudinary:${publicId}`;
   }
