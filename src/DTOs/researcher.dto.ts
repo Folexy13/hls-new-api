@@ -49,11 +49,17 @@ export const DispatchPackSchema = z.object({
   packId: z.string().min(1, 'Pack ID is required'),
   packName: z.string().min(1, 'Pack name is required'),
   rationale: z.string().optional().nullable().transform((value) => (value ? value.trim() : null)),
+  budgetOverrideReason: z.string().max(500).optional().nullable().transform((value) => (value ? value.trim() : null)),
   supplementIds: z.array(z.number().int().positive()).min(1, 'Select at least one supplement').optional(),
   items: z.array(
     z.object({
       id: z.coerce.number().int().positive('Supplement ID must be valid'),
       quantity: z.coerce.number().int().positive('Quantity must be at least 1').default(1),
+      doseAmount: z.string().max(100).optional().nullable(),
+      doseFrequency: z.string().max(100).optional().nullable(),
+      doseTiming: z.string().max(120).optional().nullable(),
+      durationDays: z.coerce.number().int().min(1).max(365).optional().nullable(),
+      dosingNotes: z.string().max(500).optional().nullable(),
       selectedWholesalerName: z.string().optional().nullable(),
       selectedWholesalerPrice: z.coerce.number().nonnegative().optional().nullable(),
       selectedWholesalerContact: z.string().optional().nullable(),

@@ -90,6 +90,18 @@ model User {
   wallet        Wallet?
   voucherSubmissions VoucherSubmission[]
   voucherLedger VoucherLedger[]
+  pharmacistCredential PharmacistCredential?
+  researcherAiSessions ResearcherAiSession[] @relation("AiSessionCreator")
+  researcherAiApprovals ResearcherAiSession[] @relation("AiSessionApprover")
+  researcherAiAuditEvents ResearcherAiAuditEvent[]
+  outsideGalleryRequests OutsideGalleryProductRequest[]
+  voucherRegistrationClaim VoucherRegistrationClaim?
+  voucherRedemptions VoucherRedemption[] @relation("VoucherRedemptionBenfek")
+  pharmacyRedemptions VoucherRedemption[] @relation("VoucherRedemptionPharmacy")
+  pharmacyInvitationsSent PharmacyInvitation[] @relation("PharmacyInvitationBenfek")
+  pharmacyInvitationsLinked PharmacyInvitation[] @relation("PharmacyInvitationPrincipal")
+  linkedPharmacyRequests PharmacyRequest[] @relation("PharmacyRequestPrincipal")
+  voucherPushSubscriptions VoucherPushSubscription[]
   withdrawals   Withdrawal[]
   principalCredits PrincipalCredit[]
   nutrient      NutrientType?  // One-to-one relation, no fields/references here
@@ -254,6 +266,8 @@ model Supplement {
   cartItems   CartItem[]
   orderItems  OrderItem[]
   researcherPackItems ResearcherPackItem[]
+  clinicalProfile SupplementClinicalProfile?
+  voucherRedemptions VoucherRedemption[]
   createdAt   DateTime    @default(now())
   updatedAt   DateTime    @updatedAt
 }
@@ -268,10 +282,23 @@ model ResearcherPack {
   researcher   User                 @relation(fields: [researcherId], references: [id], onDelete: Cascade)
   items        ResearcherPackItem[]
   status       String               @default("draft")
+  approvalStatus String             @default("draft") @db.VarChar(32)
+  approvedById Int?
+  approvedAt   DateTime?
+  approvalNotes String?             @db.Text
+  approvalSnapshotHash String?      @db.VarChar(64)
+  dispatchedById Int?
+  dispatchedAt DateTime?
+  aiDraftSessionId Int?
+  budgetMinKobo Int?
+  budgetMaxKobo Int?
+  computedTotalKobo Int?
+  budgetOverrideReason String?      @db.Text
   createdAt    DateTime             @default(now())
   updatedAt    DateTime             @updatedAt
 
   @@unique([quizCode, packId])
+  @@index([approvalStatus])
 }
 
 model ResearcherPackItem {
@@ -282,6 +309,12 @@ model ResearcherPackItem {
   supplement   Supplement     @relation(fields: [supplementId], references: [id], onDelete: Cascade)
   quantity     Int            @default(1)
   rationale    String?        @db.Text
+  doseAmount   String?        @db.VarChar(100)
+  doseFrequency String?       @db.VarChar(100)
+  doseTiming   String?        @db.VarChar(120)
+  durationDays Int?
+  dosingNotes  String?        @db.Text
+  clinicalEvidenceRefs Json?
   selectedWholesalerName String?
   selectedWholesalerPrice Float?
   selectedWholesalerContact String?
@@ -294,6 +327,113 @@ model ResearcherPackItem {
   updatedAt    DateTime       @updatedAt
 
   @@unique([packId, supplementId])
+}
+
+model PharmacistCredential {
+  id            Int       @id @default(autoincrement())
+  userId        Int       @unique
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  licenseNumber String    @db.VarChar(128)
+  issuingBody   String    @default("PCN") @db.VarChar(128)
+  status        String    @default("pending") @db.VarChar(32)
+  verifiedBy    Int?
+  verifiedAt    DateTime?
+  expiresAt     DateTime?
+  notes         String?   @db.Text
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@index([status])
+}
+
+model SupplementClinicalProfile {
+  id                Int        @id @default(autoincrement())
+  supplementId      Int        @unique
+  supplement        Supplement @relation(fields: [supplementId], references: [id], onDelete: Cascade)
+  servingSize       String?    @db.VarChar(120)
+  packSize          Int?
+  dosageForm        String?    @db.VarChar(80)
+  activeIngredients Json?
+  allergens         Json?
+  warnings          Json?
+  contraindications Json?
+  targetTags        Json?
+  labelSource       String?    @db.VarChar(191)
+  verifiedStatus    String     @default("unverified") @db.VarChar(32)
+  verifiedBy        Int?
+  verifiedAt        DateTime?
+  createdAt         DateTime   @default(now())
+  updatedAt         DateTime   @updatedAt
+
+  @@index([verifiedStatus])
+}
+
+model ResearcherAiSession {
+  id                        Int                      @id @default(autoincrement())
+  quizCode                  String                   @db.VarChar(64)
+  createdById               Int
+  createdBy                 User                     @relation("AiSessionCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  idempotencyKey            String                   @unique @db.VarChar(64)
+  provider                  String                   @db.VarChar(64)
+  modelName                 String                   @db.VarChar(120)
+  status                    String                   @default("draft") @db.VarChar(32)
+  piiStrippedInput          Json
+  missingInfoQuestions      Json
+  safetyFlags               Json
+  draftPacks                Json
+  outsideGallerySuggestions Json
+  version                   Int                      @default(1)
+  approvedById              Int?
+  approvedBy                User?                    @relation("AiSessionApprover", fields: [approvedById], references: [id], onDelete: SetNull)
+  approvedAt                DateTime?
+  approvalNotes             String?                  @db.Text
+  approvalSnapshotHash      String?                  @db.VarChar(64)
+  dispatchedById            Int?
+  dispatchedAt              DateTime?
+  auditEvents               ResearcherAiAuditEvent[]
+  outsideGalleryRequests    OutsideGalleryProductRequest[]
+  createdAt                 DateTime                 @default(now())
+  updatedAt                 DateTime                 @updatedAt
+
+  @@index([quizCode, createdAt])
+  @@index([status, updatedAt])
+}
+
+model ResearcherAiAuditEvent {
+  id        Int                 @id @default(autoincrement())
+  sessionId Int
+  session   ResearcherAiSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  actorId   Int
+  actor     User                @relation(fields: [actorId], references: [id], onDelete: Restrict)
+  action    String              @db.VarChar(64)
+  details   Json?
+  createdAt DateTime            @default(now())
+
+  @@index([sessionId, createdAt])
+  @@index([actorId, createdAt])
+}
+
+model OutsideGalleryProductRequest {
+  id                 Int                  @id @default(autoincrement())
+  sessionId          Int?
+  session            ResearcherAiSession? @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+  quizCode           String               @db.VarChar(64)
+  requestedById      Int
+  requestedBy        User                 @relation(fields: [requestedById], references: [id], onDelete: Restrict)
+  productName        String               @db.VarChar(191)
+  activeIngredient   String               @db.VarChar(191)
+  suggestedDose      String?              @db.VarChar(191)
+  rationale          String               @db.Text
+  estimatedPriceNaira Float?
+  status             String               @default("pending_verification") @db.VarChar(32)
+  reviewedById       Int?
+  reviewedAt         DateTime?
+  linkedSupplementId Int?
+  createdAt          DateTime             @default(now())
+  updatedAt          DateTime             @updatedAt
+
+  @@index([quizCode, status])
+  @@index([status, createdAt])
 }
 
 model Cart {
@@ -324,6 +464,7 @@ model Order {
   user            User?       @relation(fields: [userId], references: [id], onDelete: SetNull)
   items           OrderItem[]
   payment         Payment?
+  voucherRedemptions VoucherRedemption[]
   status          String      @default("pending") // pending, paid, processing, shipped, delivered, cancelled
   total           Float       // Total price of the order
   totalQuantity   Int         @default(0) // Total number of items in the order
@@ -468,6 +609,11 @@ model VoucherLedger {
   user User @relation(fields: [userId], references: [id], onDelete: Restrict)
   submissionId Int?
   submission VoucherSubmission? @relation(fields: [submissionId], references: [id], onDelete: Restrict)
+  redemptionId Int?
+  redemption VoucherRedemption? @relation(fields: [redemptionId], references: [id], onDelete: Restrict)
+  relatedEntryId Int?
+  actorId Int?
+  note String? @db.VarChar(500)
   eventKey String @unique @db.VarChar(191)
   entryType String @db.VarChar(32)
   status String @db.VarChar(32)
@@ -475,6 +621,107 @@ model VoucherLedger {
   createdAt DateTime @default(now())
 
   @@index([userId, status, createdAt])
+  @@index([entryType, createdAt])
+  @@index([relatedEntryId])
+  @@index([redemptionId])
+}
+
+model VoucherSetting {
+  id Int @id @default(1)
+  registrationRewardEnabled Boolean @default(true)
+  registrationRewardKobo Int @default(200000)
+  registrationRequiresApproval Boolean @default(false)
+  manualLoadingEnabled Boolean @default(false)
+  pendingCountsTowardCapacity Boolean @default(true)
+  updatedBy Int?
+  updatedAt DateTime @updatedAt
+}
+
+model VoucherRegistrationClaim {
+  id Int @id @default(autoincrement())
+  userId Int @unique
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+  status String @default("approved") @db.VarChar(32)
+  rewardKobo Int @default(200000)
+  reviewedBy Int?
+  reviewedAt DateTime?
+  rejectReason String? @db.VarChar(500)
+  createdAt DateTime @default(now())
+
+  @@index([status, createdAt])
+}
+
+model PharmacyInvitation {
+  id Int @id @default(autoincrement())
+  code String @unique @db.VarChar(32)
+  benfekId Int
+  benfek User @relation("PharmacyInvitationBenfek", fields: [benfekId], references: [id], onDelete: Restrict)
+  pharmacyUserId Int?
+  pharmacyUser User? @relation("PharmacyInvitationPrincipal", fields: [pharmacyUserId], references: [id], onDelete: SetNull)
+  pharmacyName String @db.VarChar(191)
+  pharmacyPhone String? @db.VarChar(64)
+  pharmacyEmail String? @db.VarChar(191)
+  status String @default("pending") @db.VarChar(32)
+  linkedAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([benfekId, status])
+  @@index([pharmacyUserId, status])
+  @@index([pharmacyPhone])
+  @@index([pharmacyEmail])
+}
+
+model VoucherRedemption {
+  id Int @id @default(autoincrement())
+  code String @unique @db.VarChar(32)
+  benfekId Int
+  benfek User @relation("VoucherRedemptionBenfek", fields: [benfekId], references: [id], onDelete: Restrict)
+  pharmacyUserId Int
+  pharmacyUser User @relation("VoucherRedemptionPharmacy", fields: [pharmacyUserId], references: [id], onDelete: Restrict)
+  orderId Int?
+  order Order? @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  supplementId Int?
+  supplement Supplement? @relation(fields: [supplementId], references: [id], onDelete: SetNull)
+  medicationName String @db.VarChar(191)
+  itemCategory String @db.VarChar(64)
+  quantity Int @default(1)
+  totalAmountKobo Int
+  voucherAmountKobo Int
+  remainingPaymentKobo Int
+  remainingPaymentStatus String @default("not_required") @db.VarChar(32)
+  remainingPaymentMethod String? @db.VarChar(32)
+  remainingPaymentRef String? @db.VarChar(128)
+  remainingPaymentConfirmedBy Int?
+  remainingPaymentConfirmedAt DateTime?
+  status String @default("pending_payment") @db.VarChar(32)
+  settlementStatus String @default("unsettled") @db.VarChar(32)
+  settledAt DateTime?
+  settledBy Int?
+  settlementRef String? @db.VarChar(128)
+  idempotencyKey String @unique @db.VarChar(64)
+  ledger VoucherLedger[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([benfekId, createdAt])
+  @@index([pharmacyUserId, status, createdAt])
+  @@index([status, settlementStatus, createdAt])
+}
+
+model VoucherPushSubscription {
+  id Int @id @default(autoincrement())
+  userId Int
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  channel String @default("web_push") @db.VarChar(32)
+  endpoint String @unique @db.VarChar(500)
+  p256dh String? @db.VarChar(255)
+  auth String? @db.VarChar(255)
+  enabled Boolean @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId, enabled])
 }
 
 model Withdrawal {
@@ -666,6 +913,8 @@ model PharmacyRequest {
   id           Int @id @default(autoincrement())
   userId       Int @unique
   user         User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  pharmacyUserId Int?
+  pharmacyUser User? @relation("PharmacyRequestPrincipal", fields: [pharmacyUserId], references: [id], onDelete: SetNull)
   pharmacyName String @db.Text
   pharmacyPhone String? @db.VarChar(64)
   version      Int @default(1)
@@ -674,6 +923,8 @@ model PharmacyRequest {
   acceptedAt   DateTime?
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
+
+  @@index([pharmacyUserId])
 }
 
 model SupportReply {

@@ -3,6 +3,7 @@ import { Container } from 'inversify';
 import { ResearcherController } from '../controllers/researcher.controller';
 import { AuthGuard } from '../middlewares/auth.guard';
 import { authenticatedHandler } from '../utilities/response.utility';
+import { createResearcherAiRoutes } from './researcher-ai.routes';
 
 export const createResearcherRoutes = (container: Container): Router => {
   const router = Router();
@@ -10,6 +11,7 @@ export const createResearcherRoutes = (container: Container): Router => {
   const authGuard = container.get(AuthGuard);
 
   router.use(authGuard.verify());
+  router.use('/ai', createResearcherAiRoutes(container));
 
   router.post('/verify-benfek-code', authenticatedHandler(researcherController.verifyBenfekCode));
   router.get('/supplements', authenticatedHandler(researcherController.getSupplements));

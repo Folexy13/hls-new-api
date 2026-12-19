@@ -16,6 +16,7 @@ import {
 } from '../DTOs/researcher.dto';
 import { formatHealthField } from '../utilities/health-field.utility';
 import { SupplementService } from '../services/supplement.service';
+import { calculatePackBudgets, stripBenfekPii } from '../services/researcher-clinical-engine.service';
 
 @injectable()
 export class ResearcherController {
@@ -208,7 +209,7 @@ export class ResearcherController {
           orderBy: { createdAt: 'desc' },
           skip,
           take: limit,
-          include: { user: { select: { id: true, role: true } } },
+          include: { user: { select: { id: true, role: true } }, clinicalProfile: true },
         }),
         this.prisma.supplement.count({ where }),
       ]);
@@ -324,6 +325,34 @@ export class ResearcherController {
       if (!quizCode) return ResponseUtil.error(res, 'Invalid benfek code', 404);
 
       const itemData = data.items || (data.supplementIds || []).map((id: number) => ({ id, quantity: 1 }));
+      const activeIds = itemData.map((i: any) => i.id);
+      const liveSupplements = await this.prisma.supplement.findMany({
+        where: { id: { in: activeIds } },
+        select: { id: true, price: true },
+      });
+      const priceById = new Map(liveSupplements.map((s) => [s.id, Math.round(Number(s.price || 0) * 100)]));
+      const computedTotalKobo = itemData.reduce(
+        (sum: number, item: any) => sum + (priceById.get(Number(item.id)) || 0) * Math.max(1, Number(item.quantity) || 1),
+        0,
+      );
+
+      const stripped = stripBenfekPii(quizCode as unknown as Record<string, unknown>);
+      const budgets = calculatePackBudgets(stripped.budgetMinNaira, stripped.budgetMaxNaira);
+      const tierBudget = budgets[data.packId as keyof typeof budgets] || null;
+
+      if (
+        data.status === 'dispatched' &&
+        tierBudget?.maxKobo &&
+        computedTotalKobo > tierBudget.maxKobo &&
+        !data.budgetOverrideReason
+      ) {
+        return ResponseUtil.error(
+          res,
+          `Pack total (NGN ${(computedTotalKobo / 100).toLocaleString()}) exceeds ${data.packName} budget limit (NGN ${(tierBudget.maxKobo / 100).toLocaleString()}). Provide a budgetOverrideReason or adjust items/quantities.`,
+          400,
+        );
+      }
+
       // Publish the pack, its items and the durable notification together.
       const { result, notification, firstDispatch } = await this.prisma.$transaction(async tx => {
         const previous = await tx.researcherPack.findUnique({
@@ -343,16 +372,28 @@ export class ResearcherController {
             rationale: data.rationale || null,
             researcherId: req.user.id,
             status: data.status,
+            approvalStatus: data.status === 'dispatched' ? 'dispatched' : 'draft',
+            dispatchedById: data.status === 'dispatched' ? req.user.id : null,
+            dispatchedAt: data.status === 'dispatched' ? new Date() : null,
+            budgetMinKobo: tierBudget?.minKobo ?? null,
+            budgetMaxKobo: tierBudget?.maxKobo ?? null,
+            computedTotalKobo,
+            budgetOverrideReason: data.budgetOverrideReason || null,
           },
           update: {
             packName: data.packName,
             rationale: data.rationale || null,
             researcherId: req.user.id,
             status: data.status,
+            approvalStatus: data.status === 'dispatched' ? 'dispatched' : 'draft',
+            dispatchedById: data.status === 'dispatched' ? req.user.id : null,
+            dispatchedAt: data.status === 'dispatched' ? new Date() : null,
+            budgetMinKobo: tierBudget?.minKobo ?? null,
+            budgetMaxKobo: tierBudget?.maxKobo ?? null,
+            computedTotalKobo,
+            budgetOverrideReason: data.budgetOverrideReason || null,
           },
         });
-
-        const activeIds = itemData.map((i: any) => i.id);
 
         await tx.researcherPackItem.deleteMany({
           where: {
@@ -375,6 +416,11 @@ export class ResearcherController {
                 supplementId: item.id,
                 quantity: item.quantity,
                 rationale: item.rationale || null,
+                doseAmount: item.doseAmount || null,
+                doseFrequency: item.doseFrequency || null,
+                doseTiming: item.doseTiming || null,
+                durationDays: item.durationDays ?? null,
+                dosingNotes: item.dosingNotes || null,
                 selectedWholesalerName: item.selectedWholesalerName || null,
                 selectedWholesalerPrice: item.selectedWholesalerPrice ?? null,
                 selectedWholesalerContact: item.selectedWholesalerContact || null,
@@ -394,6 +440,11 @@ export class ResearcherController {
               update: {
                 quantity: item.quantity,
                 rationale: item.rationale || null,
+                doseAmount: item.doseAmount || null,
+                doseFrequency: item.doseFrequency || null,
+                doseTiming: item.doseTiming || null,
+                durationDays: item.durationDays ?? null,
+                dosingNotes: item.dosingNotes || null,
                 selectedWholesalerName: item.selectedWholesalerName || null,
                 selectedWholesalerPrice: item.selectedWholesalerPrice ?? null,
                 selectedWholesalerContact: item.selectedWholesalerContact || null,
