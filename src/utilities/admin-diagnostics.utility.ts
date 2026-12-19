@@ -6,6 +6,18 @@ const hints: Record<string, string> = {
   CLOUDINARY_NOT_CONFIGURED: 'Configure the Cloudinary cloud name, API key, and API secret on this backend.',
   CLOUDINARY_AUTH_REJECTED: 'Cloudinary rejected the backend credentials or access to the asset.',
   CLOUDINARY_UPLOAD_REJECTED: 'Check the Cloudinary account upload limits and the requested asset settings.',
+  CLOUDINARY_INVALID_CLOUD_NAME: 'The backend cloud name is not recognised. Use the product environment cloud name, not the account display name.',
+  CLOUDINARY_INVALID_API_KEY: 'Cloudinary does not recognise the backend API key. Check that it belongs to the configured cloud name.',
+  CLOUDINARY_INVALID_SIGNATURE: 'Check the matching backend API secret and remove accidental quotes or whitespace from the credentials.',
+  CLOUDINARY_TIMESTAMP_REJECTED: 'Check the backend clock and the request timestamp.',
+  CLOUDINARY_FILE_TOO_LARGE: 'The file exceeds this Cloudinary account upload-size limit. Try a smaller file or review the account limits.',
+  CLOUDINARY_QUOTA_EXCEEDED: 'The Cloudinary account has reached a storage or usage limit.',
+  CLOUDINARY_PRESET_REJECTED: 'Check the Cloudinary upload preset configured as the account default for raw assets.',
+  CLOUDINARY_ACCESS_TYPE_BLOCKED: 'The Cloudinary account rejected authenticated asset uploads. Check the account upload policy.',
+  CLOUDINARY_FORMAT_BLOCKED: 'Cloudinary rejected the file format. Check account or default-preset restrictions, including raw binary uploads.',
+  CLOUDINARY_PUBLIC_ID_REJECTED: 'Cloudinary rejected the generated attachment identifier. Check identifier and folder restrictions.',
+  CLOUDINARY_FILE_MISSING: 'Cloudinary did not receive a readable, nonempty source file from the backend.',
+  CLOUDINARY_ACCOUNT_DISABLED: 'The Cloudinary account is disabled or suspended. Check its status.',
   STORAGE_BUCKET_MISSING: 'Configure AWS_S3_BUCKET on this backend.',
   VOICE_CONVERSION_UNAVAILABLE: 'Check the bundled FFmpeg executable and the input recording.',
   CODEC_VALIDATION_UNAVAILABLE: 'Check the bundled FFprobe executable and the input media.',
@@ -35,6 +47,27 @@ const hints: Record<string, string> = {
   P2024: 'The database connection pool timed out.',
 };
 
+function cloudinaryReason(error: any): string | undefined {
+  if (!Number.isInteger(error?.http_code)) return undefined;
+  // Inspect provider text only for classification. Never return its interpolated keys, signatures, or paths.
+  const message = typeof error.message === 'string' ? error.message : '';
+  const reasons: Array<[RegExp, string]> = [
+    [/invalid\s+cloud[_\s-]*name|unknown\s+cloud[_\s-]*name|cloud[_\s-]*name.*(?:not found|does not exist)/i, 'CLOUDINARY_INVALID_CLOUD_NAME'],
+    [/(?:unknown|invalid|missing)\s+api[_\s-]*key|must supply api[_\s-]*key/i, 'CLOUDINARY_INVALID_API_KEY'],
+    [/invalid\s+signature|signature.*(?:does not match|mismatch)|must supply api[_\s-]*secret/i, 'CLOUDINARY_INVALID_SIGNATURE'],
+    [/stale request|timestamp.*(?:invalid|expired|old|future)|(?:invalid|expired) timestamp/i, 'CLOUDINARY_TIMESTAMP_REJECTED'],
+    [/file size too large|file.*exceeds.*(?:size|limit)|maximum file size/i, 'CLOUDINARY_FILE_TOO_LARGE'],
+    [/quota|(?:storage|usage|credits).*limit.*(?:exceeded|reached)/i, 'CLOUDINARY_QUOTA_EXCEEDED'],
+    [/upload[_\s-]*preset/i, 'CLOUDINARY_PRESET_REJECTED'],
+    [/(?:authenticated|delivery type).*(?:not allowed|not supported|disabled|invalid)|(?:invalid|unsupported).*delivery type/i, 'CLOUDINARY_ACCESS_TYPE_BLOCKED'],
+    [/(?:unsupported|invalid|not allowed).*?(?:file type|file format|resource type)|(?:file type|file format|resource type).*?(?:unsupported|invalid|not allowed)|allowed_formats/i, 'CLOUDINARY_FORMAT_BLOCKED'],
+    [/public[_\s-]*id.*(?:invalid|not allowed|too long)|invalid.*public[_\s-]*id/i, 'CLOUDINARY_PUBLIC_ID_REJECTED'],
+    [/empty file|must supply file|missing.*file|file.*(?:not found|does not exist)|unsupported source url/i, 'CLOUDINARY_FILE_MISSING'],
+    [/account.*(?:disabled|suspended)/i, 'CLOUDINARY_ACCOUNT_DISABLED'],
+  ];
+  return reasons.find(([pattern]) => pattern.test(message))?.[1];
+}
+
 export function adminDiagnostic(error: unknown, stage: string) {
   const value = error as any;
   // Never forward exception messages, headers, URLs, SQL, paths, or provider payloads.
@@ -43,8 +76,8 @@ export function adminDiagnostic(error: unknown, stage: string) {
     'Voice conversion is unavailable': 'VOICE_CONVERSION_UNAVAILABLE',
     'Media codec validation is unavailable': 'CODEC_VALIDATION_UNAVAILABLE',
   } as Record<string, string>)[error.message] : undefined;
-  const cloudinaryCode = [401, 403].includes(value?.http_code) ? 'CLOUDINARY_AUTH_REJECTED'
-    : value?.http_code === 400 ? 'CLOUDINARY_UPLOAD_REJECTED' : undefined;
+  const cloudinaryCode = cloudinaryReason(value) || ([401, 403].includes(value?.http_code) ? 'CLOUDINARY_AUTH_REJECTED'
+    : value?.http_code === 400 ? 'CLOUDINARY_UPLOAD_REJECTED' : undefined);
   const candidate = [knownMessageCode, value?.code, value?.name, cloudinaryCode].find(code => typeof code === 'string' && Object.prototype.hasOwnProperty.call(hints, code));
   const code = candidate || (error instanceof AppError ? 'APPLICATION_ERROR' : 'UNCLASSIFIED_ERROR');
   const http = value?.response?.status ?? value?.$metadata?.httpStatusCode ?? value?.http_code;
