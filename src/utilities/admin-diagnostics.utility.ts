@@ -1,6 +1,7 @@
 import { Response } from 'express';
 import { AppError } from './errors';
 import { ResponseUtil } from './response.utility';
+import { config } from '../config/config';
 
 const hints: Record<string, string> = {
   CLOUDINARY_NOT_CONFIGURED: 'Configure the Cloudinary cloud name, API key, and API secret on this backend.',
@@ -68,9 +69,27 @@ function cloudinaryReason(error: any): string | undefined {
   return reasons.find(([pattern]) => pattern.test(message))?.[1];
 }
 
+function redactedCloudinaryMessage(error: any): string | undefined {
+  if (!Number.isInteger(error?.http_code) || typeof error.message !== 'string') return undefined;
+  let message = error.message.slice(0, 4000);
+  for (const secret of Object.values(config.cloudinary)) {
+    if (typeof secret === 'string' && secret.length >= 3) message = message.split(secret).join('[redacted]');
+  }
+  return message
+    .replace(/string to sign[\s\S]*/gi, '[signing details redacted]')
+    .replace(/\b(?:Bearer|Basic)\s+\S+/gi, '[authorization redacted]')
+    .replace(/https?:\/\/[^\s<>]+/gi, '[URL redacted]')
+    .replace(/(?:[a-zA-Z]:\\|\/(?:tmp|var|home|usr|app|opt|Users)\/)[^\s<>]*/g, '[path redacted]')
+    .replace(/\b(?:api[_ -]?(?:key|secret)|signature|token|password)\s*[:=]\s*[^\s,;]+/gi, '[credential redacted]')
+    .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '[email redacted]')
+    .replace(/["'`][^"'`\r\n]*["'`]/g, '[value redacted]')
+    .replace(/\b[\w-]{20,}\b/g, '[identifier redacted]')
+    .replace(/\s+/g, ' ').trim().slice(0, 350);
+}
+
 export function adminDiagnostic(error: unknown, stage: string) {
   const value = error as any;
-  // Never forward exception messages, headers, URLs, SQL, paths, or provider payloads.
+  // Only Cloudinary explanation text is eligible, after explicit credential and context redaction.
   const knownMessageCode = error instanceof AppError ? ({
     'Configure AWS_S3_BUCKET for attachment storage': 'STORAGE_BUCKET_MISSING',
     'Voice conversion is unavailable': 'VOICE_CONVERSION_UNAVAILABLE',
@@ -84,7 +103,9 @@ export function adminDiagnostic(error: unknown, stage: string) {
   const provider = value?.response?.data?.error;
   const integer = (number: unknown) => Number.isSafeInteger(number) && Number(number) >= 0 ? Number(number) : undefined;
   return {
-    stage, code,
+    diagnosticVersion: 2, stage, code,
+    providerMessage: code === 'CLOUDINARY_UPLOAD_REJECTED' || code === 'CLOUDINARY_AUTH_REJECTED'
+      ? redactedCloudinaryMessage(value) : undefined,
     httpStatus: integer(http),
     providerCode: integer(provider?.code),
     providerSubcode: integer(provider?.error_subcode),

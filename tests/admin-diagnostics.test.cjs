@@ -17,7 +17,7 @@ test('Cloudinary 400 diagnostics distinguish actionable reasons without forwardi
     ['Invalid public_id PRIVATE_ID', 'CLOUDINARY_PUBLIC_ID_REJECTED'],
     ['File /tmp/PRIVATE_PATH does not exist', 'CLOUDINARY_FILE_MISSING'],
     ['Account PRIVATE_ACCOUNT is disabled', 'CLOUDINARY_ACCOUNT_DISABLED'],
-    ['An unknown rejection with PRIVATE_INFO https://secret.invalid', 'CLOUDINARY_UPLOAD_REJECTED'],
+    ['Upload options were rejected by this account https://secret.invalid', 'CLOUDINARY_UPLOAD_REJECTED'],
   ]) {
     const diagnostic = adminDiagnostic({ http_code: 400, message }, 'storage_upload');
     assert.equal(diagnostic.code, code);
@@ -25,6 +25,20 @@ test('Cloudinary 400 diagnostics distinguish actionable reasons without forwardi
     assert.equal(diagnostic.httpStatus, 400);
     assert.doesNotMatch(JSON.stringify(diagnostic), /PRIVATE_|secret\.invalid|String to sign/);
   }
+});
+
+test('unclassified Cloudinary rejections retain an explanation while redacting credentials and request context', () => {
+  const { config } = require('../src/config/config');
+  const previous = { ...config.cloudinary };
+  Object.assign(config.cloudinary, { cloudName: 'private-cloud', apiKey: '123456789012345', apiSecret: 'super-secret-value' });
+  try {
+    const result = adminDiagnostic({ http_code: 400, message: 'This upload option is not available. private-cloud 123456789012345 super-secret-value https://private.invalid/path /tmp/private-file Bearer abc123 signature=abcdef user@example.com "private value"' }, 'storage_upload');
+    assert.equal(result.diagnosticVersion, 2);
+    assert.match(result.providerMessage, /This upload option is not available/);
+    assert.doesNotMatch(result.providerMessage, /private-cloud|123456789012345|super-secret-value|https:|\/tmp\/|abc123|abcdef|user@example.com|private value/);
+    assert.equal(adminDiagnostic(new Error('Do not expose arbitrary backend errors'), 'storage_upload').providerMessage, undefined);
+    assert.equal(adminDiagnostic({ http_code: 400, message: 'Rejected request. String to sign: public_id=secret' }, 'storage_upload').providerMessage.includes('public_id'), false);
+  } finally { Object.assign(config.cloudinary, previous); }
 });
 
 test('non-Cloudinary exception messages are not classified as Cloudinary responses', () => {
