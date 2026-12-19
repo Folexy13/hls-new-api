@@ -52,13 +52,13 @@ export class WhatsAppInboxWorker {
         if (row.sha256 && !row.recording && row.sha256 !== validated.sha256) throw new RejectedMedia('Attachment integrity verification failed');
         const key = `whatsapp/validated/${row.id}`;
         stage = 'storage_upload';
-        await media.put(key, validated.path, validated.mimeType);
+        const storageKey = await media.put(key, validated.path, validated.mimeType);
         stage = 'attachment_record';
         const saved = await prisma.whatsAppAttachment.updateMany({ where: owned, data: {
-          status: 'ready', storageKey: key, filename: validated.filename, mimeType: validated.mimeType,
+          status: 'ready', storageKey, filename: validated.filename, mimeType: validated.mimeType,
           byteSize: validated.byteSize, sha256: validated.sha256, error: null, claimToken: null, lockedAt: null,
         } });
-        if (saved.count && row.storageKey && row.storageKey !== key) await media.remove(row.storageKey);
+        if (saved.count && row.storageKey && row.storageKey !== storageKey) await media.remove(row.storageKey);
       } catch (error) {
         await prisma.whatsAppAttachment.updateMany({ where: owned, data: { status: error instanceof RejectedMedia ? 'rejected' : row.attemptCount + 1 >= 3 ? 'failed' : 'pending',
           error: `${error instanceof AppError ? error.message : 'Attachment processing failed.'} Diagnostic: ${JSON.stringify(adminDiagnostic(error, stage))}`,

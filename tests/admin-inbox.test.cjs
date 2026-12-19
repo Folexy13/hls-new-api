@@ -88,7 +88,7 @@ function harness() {
   const cloud = { templates: async () => [{ name: 'test_template', language: 'en', status: 'APPROVED', components: [
     { type: 'BODY', text: 'Hello {{1}}' }, { type: 'BUTTONS', buttons: [{ type: 'URL', text: 'Open', url: 'https://example.invalid/{{1}}' }] },
   ] }], upload: async () => 'media-outbound', download: async () => ({ data: {} }), send: async payload => { calls.push(payload); return 'wamid.outbound'; } };
-  const media = { temp: async () => ({ path: 'test-only', cleanup: async () => {} }), put: async () => {}, fetch: async () => {}, remove: async () => {}, toFile: async () => {},
+  const media = { isConfigured: () => true, temp: async () => ({ path: 'test-only', cleanup: async () => {} }), put: async key => `cloudinary:${key}.bin`, fetch: async () => {}, remove: async () => {}, toFile: async () => {},
     validate: async () => ({ path: 'clean-file', filename: 'test.png', mimeType: 'image/png', byteSize: 100, sha256: '0'.repeat(64) }), access: async () => 'https://private.example.invalid/signed' };
   const inbox = new WhatsAppInboxService(db, cloud, media), worker = new WhatsAppInboxWorker(inbox);
   return { db, state, cloud, media, inbox, worker, calls };
@@ -367,7 +367,7 @@ test('scanner-blocked attachments are retried without reviving format rejections
   await h.worker.processAttachments();
   assert.deepEqual(h.state.attachments.map(file => file.status), ['ready', 'ready', 'rejected', 'ready']);
   assert.equal(h.state.attachments[0].attemptCount, 1);
-  assert.equal(h.state.attachments[0].storageKey, 'whatsapp/validated/legacy-1');
+  assert.equal(h.state.attachments[0].storageKey, 'cloudinary:whatsapp/validated/legacy-1.bin');
 });
 
 test('uploaded documents use pending processing, not antivirus quarantine', async () => {
@@ -376,7 +376,30 @@ test('uploaded documents use pending processing, not antivirus quarantine', asyn
     const file = join(directory, 'document.txt'); await writeFile(file, 'A document');
     const result = await h.inbox.upload(1, 1, { path: file, originalname: 'document.txt', mimetype: 'text/plain' }, { kind: 'document' });
     assert.equal(result.status, 'pending');
-    assert.ok(h.state.attachments[0].storageKey.startsWith('whatsapp/pending/'));
+    assert.ok(h.state.attachments[0].storageKey.startsWith('cloudinary:whatsapp/pending/'));
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test('outgoing attachment lifecycle preserves Cloudinary references through processing and Meta submission', async () => {
+  const h = harness(), directory = await mkdtemp(join(tmpdir(), 'hls-cloudinary-lifecycle-'));
+  const fetched = [], removed = [];
+  h.media.fetch = async key => { fetched.push(key); };
+  h.media.remove = async key => { removed.push(key); };
+  try {
+    const path = join(directory, 'image.png'); await writeFile(path, 'test bytes');
+    const uploaded = await h.inbox.upload(1, 1, { path, originalname: 'image.png', mimetype: 'image/png' }, { kind: 'image' });
+    const pendingKey = h.state.attachments[0].storageKey;
+    assert.match(pendingKey, /^cloudinary:whatsapp\/pending\//);
+    await h.worker.processAttachments();
+    const ready = h.state.attachments[0];
+    assert.equal(ready.status, 'ready');
+    assert.match(ready.storageKey, /^cloudinary:whatsapp\/validated\//);
+    assert.ok(removed.includes(pendingKey));
+    await h.inbox.enqueue(1, 1, { requestId: randomUUID(), kind: 'image', attachmentId: uploaded.id });
+    await h.worker.processMessages();
+    assert.equal(h.state.messages[0].status, 'accepted');
+    assert.equal(h.calls[0].image.id, 'media-outbound');
+    assert.deepEqual(fetched, [pendingKey, ready.storageKey]);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
