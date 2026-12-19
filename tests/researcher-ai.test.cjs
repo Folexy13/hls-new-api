@@ -2,11 +2,15 @@ require('reflect-metadata');
 require('ts-node/register/transpile-only');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const axios = require('axios');
 const {
   stripBenfekPii,
   calculatePackBudgets,
   evaluatePackBudget,
   evaluateClinicalSafety,
+  resolveProviderOrder,
+  listConfiguredAiProviders,
+  generateClinicalDrafts,
 } = require('../src/services/researcher-clinical-engine.service');
 const { ResearcherAiService } = require('../src/services/researcher-ai.service');
 
@@ -357,4 +361,93 @@ test('approval requires BOTH researcher permission and verified pharmacist crede
   assert.ok(state.packs.length >= 1);
   assert.ok(state.packItems.every((item) => item.doseAmount && item.doseFrequency));
   assert.equal(enqueuedNotifications.length, state.packs.length);
+});
+
+test('multi-provider AI uses Gemini when GEMINI_API_KEY is set, fails over to OpenAI/Anthropic, and never leaks keys', async () => {
+  const prevEnv = {
+    GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+    OPENAI_API_KEY: process.env.OPENAI_API_KEY,
+    ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
+    RESEARCHER_AI_PROVIDERS: process.env.RESEARCHER_AI_PROVIDERS,
+    RESEARCHER_AI_PROVIDER: process.env.RESEARCHER_AI_PROVIDER,
+  };
+  const originalPost = axios.post;
+
+  try {
+    process.env.GEMINI_API_KEY = 'test-gemini-secret-key';
+    process.env.OPENAI_API_KEY = 'test-openai-secret-key';
+    delete process.env.ANTHROPIC_API_KEY;
+    delete process.env.RESEARCHER_AI_PROVIDERS;
+    delete process.env.RESEARCHER_AI_PROVIDER;
+
+    assert.deepEqual(resolveProviderOrder('auto'), ['gemini', 'openai']);
+    const catalog = listConfiguredAiProviders();
+    assert.deepEqual(catalog.defaultOrder, ['gemini', 'openai', 'deterministic']);
+    assert.doesNotMatch(JSON.stringify(catalog), /test-gemini-secret-key|test-openai-secret-key/);
+
+    const calls = [];
+    axios.post = async (url, body, config) => {
+      calls.push({ url, body, headers: config.headers });
+      if (url.includes('generativelanguage.googleapis.com')) {
+        return {
+          data: {
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        packRationales: { economic: 'Gemini clinical draft rationale for immunity.' },
+                        itemDosing: { '101': { doseAmount: '1 capsule', doseFrequency: 'Once daily', doseTiming: 'With breakfast', rationale: 'Supports vitamin D intake.' } },
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        };
+      }
+      throw new Error('Unexpected provider call');
+    };
+
+    const { state } = createHarness();
+    const input = stripBenfekPii(state.quizCodes[0]);
+    const geminiDraft = await generateClinicalDrafts(input, state.supplements, 'auto');
+    assert.equal(geminiDraft.provider, 'gemini');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].headers['x-goog-api-key'], 'test-gemini-secret-key');
+    assert.ok(!calls[0].url.includes('test-gemini-secret-key'));
+    assert.equal(geminiDraft.packs[0].rationale, 'Gemini clinical draft rationale for immunity.');
+
+    // Failover: Gemini throws 429 -> seamlessly fails over to OpenAI
+    axios.post = async (url) => {
+      if (url.includes('generativelanguage.googleapis.com')) {
+        throw new Error('HTTP 429 rate limited');
+      }
+      return {
+        data: {
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  packRationales: { economic: 'OpenAI failover rationale.' },
+                }),
+              },
+            },
+          ],
+        },
+      };
+    };
+
+    const failoverDraft = await generateClinicalDrafts(input, state.supplements, 'auto');
+    assert.equal(failoverDraft.provider, 'openai');
+    assert.equal(failoverDraft.packs[0].rationale, 'OpenAI failover rationale.');
+  } finally {
+    axios.post = originalPost;
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
 });

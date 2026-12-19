@@ -9,6 +9,7 @@ import {
   evaluateClinicalSafety,
   GalleryProductInput,
   generateClinicalDrafts,
+  listConfiguredAiProviders,
   PiiStrippedBenfekInput,
   stripBenfekPii,
 } from './researcher-clinical-engine.service';
@@ -263,7 +264,12 @@ export class ResearcherAiService {
     });
   }
 
-  async generateDraftSession(actorId: number, rawCode: string, rawIdempotencyKey: string) {
+  async getConfiguredProviders(actorId: number) {
+    await this.assertResearcher(actorId);
+    return listConfiguredAiProviders();
+  }
+
+  async generateDraftSession(actorId: number, rawCode: string, rawIdempotencyKey: string, preferredProvider?: string) {
     await this.assertResearcher(actorId);
     const quizCodeStr = rawCode.trim().toUpperCase();
     const idempotencyKey = hash(`ai-draft:${actorId}:${quizCodeStr}:${rawIdempotencyKey}`);
@@ -280,7 +286,7 @@ export class ResearcherAiService {
 
     const strippedInput = stripBenfekPii(quizCode as unknown as Record<string, unknown>);
     const gallery = await this.loadLiveGallery();
-    const generated = await generateClinicalDrafts(strippedInput, gallery);
+    const generated = await generateClinicalDrafts(strippedInput, gallery, preferredProvider);
 
     const created = await this.prisma.$transaction(async (tx) => {
       const session = await tx.researcherAiSession.create({

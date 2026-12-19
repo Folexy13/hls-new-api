@@ -819,15 +819,205 @@ function buildDeterministicDraftPacks(
   return { packs, outsideGallerySuggestions };
 }
 
+export type AiProviderId = 'gemini' | 'openai' | 'anthropic' | 'deterministic';
+
+export interface AiProviderStatus {
+  id: AiProviderId;
+  label: string;
+  model: string;
+  configured: boolean;
+}
+
+const DEFAULT_LLM_ORDER: Array<'gemini' | 'openai' | 'anthropic'> = ['gemini', 'openai', 'anthropic'];
+
+const CLINICAL_SYSTEM_PROMPT = [
+  'You are a clinical pharmacy decision-support assistant for a supplement curation workspace.',
+  'Never diagnose nutrient deficiencies or medical conditions.',
+  'Only reference supplementId values present in the provided gallery JSON; never invent products or URLs.',
+  'Respect allergies, drug-supplement interactions, and tier budget ceilings.',
+  'Return strictly valid JSON with keys:',
+  '- "packRationales": object mapping "economic", "doctors_choice", "premium_offer" to concise clinical rationale strings.',
+  '- "itemDosing": object mapping supplementId string to { "doseAmount": string, "doseFrequency": string, "doseTiming": string, "rationale": string }.',
+].join(' ');
+
+function getProviderSecret(provider: 'gemini' | 'openai' | 'anthropic'): string {
+  if (provider === 'gemini') return (process.env.GEMINI_API_KEY || process.env.GOOGLE_AI_API_KEY || '').trim();
+  if (provider === 'openai') return (process.env.OPENAI_API_KEY || '').trim();
+  return (process.env.ANTHROPIC_API_KEY || '').trim();
+}
+
+function getProviderModel(provider: 'gemini' | 'openai' | 'anthropic', explicitGlobalOverride = false): string {
+  const globalOverride = explicitGlobalOverride ? process.env.RESEARCHER_AI_MODEL?.trim() : '';
+  if (provider === 'gemini') return process.env.GEMINI_MODEL?.trim() || globalOverride || 'gemini-2.5-flash';
+  if (provider === 'openai') return process.env.OPENAI_MODEL?.trim() || globalOverride || 'gpt-4o-mini';
+  return process.env.ANTHROPIC_MODEL?.trim() || globalOverride || 'claude-3-5-haiku-latest';
+}
+
+export function resolveProviderOrder(preferredProvider?: string | null): Array<'gemini' | 'openai' | 'anthropic'> {
+  const normalizedPreferred = String(preferredProvider || '').trim().toLowerCase();
+  if (normalizedPreferred === 'deterministic') return [];
+
+  const envListRaw = (process.env.RESEARCHER_AI_PROVIDERS || process.env.RESEARCHER_AI_PROVIDER || '').trim().toLowerCase();
+  if (!normalizedPreferred && envListRaw === 'deterministic') return [];
+
+  const configuredOrder: Array<'gemini' | 'openai' | 'anthropic'> = [];
+  const pushValid = (name: string) => {
+    if ((name === 'gemini' || name === 'openai' || name === 'anthropic') && !configuredOrder.includes(name)) {
+      configuredOrder.push(name);
+    }
+  };
+
+  if (normalizedPreferred && normalizedPreferred !== 'auto') pushValid(normalizedPreferred);
+  if (envListRaw && envListRaw !== 'auto') {
+    for (const token of envListRaw.split(',')) pushValid(token.trim());
+  }
+  for (const fallback of DEFAULT_LLM_ORDER) pushValid(fallback);
+
+  return configuredOrder.filter((provider) => Boolean(getProviderSecret(provider)));
+}
+
+export function listConfiguredAiProviders(): { defaultOrder: AiProviderId[]; providers: AiProviderStatus[] } {
+  const activeLlms = resolveProviderOrder('auto');
+  const providers: AiProviderStatus[] = [
+    { id: 'gemini', label: 'Google Gemini', model: getProviderModel('gemini'), configured: Boolean(getProviderSecret('gemini')) },
+    { id: 'openai', label: 'OpenAI', model: getProviderModel('openai'), configured: Boolean(getProviderSecret('openai')) },
+    { id: 'anthropic', label: 'Anthropic Claude', model: getProviderModel('anthropic'), configured: Boolean(getProviderSecret('anthropic')) },
+    { id: 'deterministic', label: 'Deterministic Clinical Rules', model: 'hls-clinical-rules-v1', configured: true },
+  ];
+  return {
+    defaultOrder: [...activeLlms, 'deterministic'],
+    providers,
+  };
+}
+
+function extractJsonObject(rawText: string): Record<string, any> | null {
+  if (!rawText || typeof rawText !== 'string') return null;
+  const trimmed = rawText.trim();
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = (fenced ? fenced[1] : trimmed).trim();
+  try {
+    const parsed = JSON.parse(candidate);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    const start = candidate.indexOf('{');
+    const end = candidate.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      try {
+        const parsed = JSON.parse(candidate.slice(start, end + 1));
+        return parsed && typeof parsed === 'object' ? parsed : null;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+}
+
+async function callGeminiProvider(modelName: string, apiKey: string, userPayload: string): Promise<Record<string, any> | null> {
+  const baseUrl = (process.env.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/$/, '');
+  const response = await axios.post(
+    `${baseUrl}/models/${encodeURIComponent(modelName)}:generateContent`,
+    {
+      systemInstruction: { parts: [{ text: CLINICAL_SYSTEM_PROMPT }] },
+      contents: [{ role: 'user', parts: [{ text: userPayload }] }],
+      generationConfig: {
+        temperature: 0.2,
+        responseMimeType: 'application/json',
+      },
+    },
+    {
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      timeout: 25000,
+    },
+  );
+  const parts = response.data?.candidates?.[0]?.content?.parts;
+  const text = Array.isArray(parts) ? parts.map((p: any) => p?.text || '').join('\n') : '';
+  return extractJsonObject(text);
+}
+
+async function callOpenAiProvider(modelName: string, apiKey: string, userPayload: string): Promise<Record<string, any> | null> {
+  const baseUrl = (process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, '');
+  const response = await axios.post(
+    `${baseUrl}/chat/completions`,
+    {
+      model: modelName,
+      temperature: 0.2,
+      response_format: { type: 'json_object' },
+      messages: [
+        { role: 'system', content: CLINICAL_SYSTEM_PROMPT },
+        { role: 'user', content: userPayload },
+      ],
+    },
+    {
+      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+      timeout: 25000,
+    },
+  );
+  const content = response.data?.choices?.[0]?.message?.content;
+  return extractJsonObject(typeof content === 'string' ? content : '');
+}
+
+async function callAnthropicProvider(modelName: string, apiKey: string, userPayload: string): Promise<Record<string, any> | null> {
+  const baseUrl = (process.env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com/v1').replace(/\/$/, '');
+  const response = await axios.post(
+    `${baseUrl}/messages`,
+    {
+      model: modelName,
+      max_tokens: 2048,
+      temperature: 0.2,
+      system: CLINICAL_SYSTEM_PROMPT,
+      messages: [{ role: 'user', content: userPayload }],
+    },
+    {
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': apiKey,
+        'anthropic-version': '2023-06-01',
+      },
+      timeout: 25000,
+    },
+  );
+  const blocks = response.data?.content;
+  const text = Array.isArray(blocks) ? blocks.map((b: any) => b?.text || '').join('\n') : '';
+  return extractJsonObject(text);
+}
+
+function applyLlmRefinements(
+  baselinePacks: DraftPackProposal[],
+  parsed: Record<string, any>,
+): DraftPackProposal[] {
+  const packRationales = parsed.packRationales && typeof parsed.packRationales === 'object' ? parsed.packRationales : {};
+  const itemDosing = parsed.itemDosing && typeof parsed.itemDosing === 'object' ? parsed.itemDosing : {};
+  return baselinePacks.map((pack) => ({
+    ...pack,
+    rationale: typeof packRationales[pack.packId] === 'string' && packRationales[pack.packId].trim()
+      ? packRationales[pack.packId].trim().slice(0, 1000)
+      : pack.rationale,
+    items: pack.items.map((item) => {
+      const override = itemDosing[String(item.supplementId)];
+      if (!override || typeof override !== 'object') return item;
+      return {
+        ...item,
+        doseAmount: typeof override.doseAmount === 'string' && override.doseAmount.trim() ? override.doseAmount.trim().slice(0, 100) : item.doseAmount,
+        doseFrequency: typeof override.doseFrequency === 'string' && override.doseFrequency.trim() ? override.doseFrequency.trim().slice(0, 100) : item.doseFrequency,
+        doseTiming: typeof override.doseTiming === 'string' && override.doseTiming.trim() ? override.doseTiming.trim().slice(0, 120) : item.doseTiming,
+        rationale: typeof override.rationale === 'string' && override.rationale.trim() ? override.rationale.trim().slice(0, 600) : item.rationale,
+      };
+    }),
+  }));
+}
+
 async function tryExternalLlmRefinement(
   input: PiiStrippedBenfekInput,
   gallery: GalleryProductInput[],
   baseline: { packs: DraftPackProposal[]; outsideGallerySuggestions: OutsideGallerySuggestion[] },
+  preferredProvider?: string | null,
 ): Promise<{ provider: string; modelName: string; packs: DraftPackProposal[]; outsideGallerySuggestions: OutsideGallerySuggestion[] }> {
-  const configuredProvider = (process.env.RESEARCHER_AI_PROVIDER || '').trim().toLowerCase();
-  const openAiKey = process.env.OPENAI_API_KEY?.trim();
-
-  if (configuredProvider === 'deterministic' || !openAiKey) {
+  const providerChain = resolveProviderOrder(preferredProvider);
+  if (!providerChain.length) {
     return {
       provider: 'deterministic_clinical_engine',
       modelName: 'hls-clinical-rules-v1',
@@ -835,7 +1025,6 @@ async function tryExternalLlmRefinement(
     };
   }
 
-  const modelName = process.env.RESEARCHER_AI_MODEL?.trim() || 'gpt-4o-mini';
   const gallerySummary = gallery.slice(0, 60).map((item) => ({
     id: item.id,
     name: item.name,
@@ -845,81 +1034,52 @@ async function tryExternalLlmRefinement(
     verified: item.clinicalProfile?.verifiedStatus === 'verified',
     ingredients: item.clinicalProfile?.activeIngredients || [],
   }));
+  const userPayload = JSON.stringify({ benfekClinicalProfile: input, gallery: gallerySummary, draftPacks: baseline.packs });
+  const singleConfigured = providerChain.length === 1;
 
-  try {
-    const response = await axios.post(
-      'https://api.openai.com/v1/chat/completions',
-      {
-        model: modelName,
-        temperature: 0.2,
-        response_format: { type: 'json_object' },
-        messages: [
-          {
-            role: 'system',
-            content:
-              'You are a pharmacy decision-support assistant. Never diagnose deficiencies. Only pick supplementId values present in the provided gallery JSON. Return JSON with key "packRationales" (mapping economic, doctors_choice, premium_offer to concise clinical rationale strings) and "itemDosing" (mapping supplementId string to { doseAmount, doseFrequency, doseTiming, rationale }).',
-          },
-          {
-            role: 'user',
-            content: JSON.stringify({ benfekClinicalProfile: input, gallery: gallerySummary, draftPacks: baseline.packs }),
-          },
-        ],
-      },
-      {
-        headers: { Authorization: `Bearer ${openAiKey}`, 'Content-Type': 'application/json' },
-        timeout: 25000,
-      },
-    );
+  for (const provider of providerChain) {
+    const apiKey = getProviderSecret(provider);
+    if (!apiKey) continue;
+    const modelName = getProviderModel(provider, singleConfigured);
+    try {
+      const parsed =
+        provider === 'gemini'
+          ? await callGeminiProvider(modelName, apiKey, userPayload)
+          : provider === 'openai'
+            ? await callOpenAiProvider(modelName, apiKey, userPayload)
+            : await callAnthropicProvider(modelName, apiKey, userPayload);
 
-    const content = response.data?.choices?.[0]?.message?.content;
-    const parsed = content ? JSON.parse(content) : null;
-    if (!parsed || typeof parsed !== 'object') {
-      return { provider: 'deterministic_clinical_engine', modelName: 'hls-clinical-rules-v1', ...baseline };
+      if (!parsed) {
+        logWarning(`[ResearcherAI] ${provider} returned empty or invalid JSON; trying next provider`);
+        continue;
+      }
+
+      return {
+        provider,
+        modelName,
+        packs: applyLlmRefinements(baseline.packs, parsed),
+        outsideGallerySuggestions: baseline.outsideGallerySuggestions,
+      };
+    } catch (error) {
+      logWarning(`[ResearcherAI] ${provider} request failed; trying next provider`, error instanceof Error ? error.message : 'Unknown error');
     }
-
-    const packRationales = parsed.packRationales || {};
-    const itemDosing = parsed.itemDosing || {};
-    const refinedPacks = baseline.packs.map((pack) => ({
-      ...pack,
-      rationale: typeof packRationales[pack.packId] === 'string' && packRationales[pack.packId].trim()
-        ? packRationales[pack.packId].trim().slice(0, 1000)
-        : pack.rationale,
-      items: pack.items.map((item) => {
-        const override = itemDosing[String(item.supplementId)];
-        if (!override || typeof override !== 'object') return item;
-        return {
-          ...item,
-          doseAmount: typeof override.doseAmount === 'string' && override.doseAmount.trim() ? override.doseAmount.trim().slice(0, 100) : item.doseAmount,
-          doseFrequency: typeof override.doseFrequency === 'string' && override.doseFrequency.trim() ? override.doseFrequency.trim().slice(0, 100) : item.doseFrequency,
-          doseTiming: typeof override.doseTiming === 'string' && override.doseTiming.trim() ? override.doseTiming.trim().slice(0, 120) : item.doseTiming,
-          rationale: typeof override.rationale === 'string' && override.rationale.trim() ? override.rationale.trim().slice(0, 600) : item.rationale,
-        };
-      }),
-    }));
-
-    return {
-      provider: 'openai',
-      modelName,
-      packs: refinedPacks,
-      outsideGallerySuggestions: baseline.outsideGallerySuggestions,
-    };
-  } catch (error) {
-    logWarning('[ResearcherAI] External LLM refinement unavailable; falling back to deterministic clinical engine', error instanceof Error ? error.message : String(error));
-    return {
-      provider: 'deterministic_clinical_engine',
-      modelName: 'hls-clinical-rules-v1',
-      ...baseline,
-    };
   }
+
+  return {
+    provider: 'deterministic_clinical_engine',
+    modelName: 'hls-clinical-rules-v1',
+    ...baseline,
+  };
 }
 
 export async function generateClinicalDrafts(
   input: PiiStrippedBenfekInput,
   gallery: GalleryProductInput[],
+  preferredProvider?: string | null,
 ) {
   const galleryMap = new Map(gallery.map((item) => [item.id, item]));
   const baseline = buildDeterministicDraftPacks(input, gallery);
-  const generated = await tryExternalLlmRefinement(input, gallery, baseline);
+  const generated = await tryExternalLlmRefinement(input, gallery, baseline, preferredProvider);
   const evaluated = evaluateClinicalSafety(input, generated.packs, galleryMap);
 
   const initialStatus = evaluated.missingInfoQuestions.some((q) => /under 18|pregnancy|budget/i.test(q))

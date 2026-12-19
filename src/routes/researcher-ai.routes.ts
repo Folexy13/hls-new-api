@@ -12,6 +12,7 @@ const idSchema = z.coerce.number().int().positive();
 
 const generateDraftSchema = z.object({
   code: z.string().trim().min(2).max(64),
+  provider: z.enum(['auto', 'gemini', 'openai', 'anthropic', 'deterministic']).optional(),
 });
 
 const draftItemSchema = z.object({
@@ -124,6 +125,9 @@ export function createResearcherAiRoutes(container: Container): Router {
   router.get('/eligibility', run(async (req, res) =>
     ResponseUtil.success(res, await service.getApprovalEligibility(userId(req))),
   ));
+  router.get('/providers', run(async (req, res) =>
+    ResponseUtil.success(res, await service.getConfiguredProviders(userId(req))),
+  ));
 
   router.post('/credentials', run(async (req, res) => {
     const body = credentialSubmitSchema.parse(req.body);
@@ -152,7 +156,12 @@ export function createResearcherAiRoutes(container: Container): Router {
       return ResponseUtil.error(res, 'An Idempotency-Key header is required.', 400);
     }
     const body = generateDraftSchema.parse(req.body);
-    return ResponseUtil.success(res, await service.generateDraftSession(userId(req), body.code, key), 'AI draft session created', 201);
+    return ResponseUtil.success(
+      res,
+      await service.generateDraftSession(userId(req), body.code, key, body.provider),
+      'AI draft session created',
+      201,
+    );
   }));
   router.get('/sessions/by-code/:code', run(async (req, res) =>
     ResponseUtil.success(res, { items: await service.listSessionsForCode(userId(req), String(req.params.code || '')) }),
