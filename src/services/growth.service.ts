@@ -24,7 +24,7 @@ const number = (value: Count) => {
 type RoleRow = { role: string; total: Count; added: Count; previous: Count };
 type DayRow = { day: string; role: string; count: Count };
 type PaidRow = { day: string; count: Count; kobo: Count };
-type VoucherRow = { claims: Count; previousClaims: Count; credits: Count; movement: Count };
+type VoucherRow = { claims: Count; previousClaims: Count; credits: Count; redeemed: Count; movement: Count };
 type ProductRow = { status: string; count: Count };
 type CohortRow = { registered: Count; assessed: Count; connected: Count; purchased: Count };
 
@@ -70,9 +70,10 @@ export class GrowthService {
           AND COALESCE(paidAt, createdAt) >= ${previousStart} AND COALESCE(paidAt, createdAt) < ${end}
         GROUP BY day ORDER BY day`;
       const vouchers = await tx.$queryRaw<VoucherRow[]>`
-        SELECT COUNT(DISTINCT CASE WHEN createdAt >= ${start} AND amountKobo > 0 AND entryType IN ('task_reward', 'registration_reward') THEN userId END) claims,
-          COUNT(DISTINCT CASE WHEN createdAt < ${start} AND amountKobo > 0 AND entryType IN ('task_reward', 'registration_reward') THEN userId END) previousClaims,
-          COALESCE(SUM(CASE WHEN createdAt >= ${start} AND amountKobo > 0 AND entryType IN ('task_reward', 'registration_reward') THEN amountKobo ELSE 0 END), 0) credits,
+        SELECT COUNT(DISTINCT CASE WHEN createdAt >= ${start} AND amountKobo > 0 AND entryType IN ('task_reward', 'registration_reward', 'manual_credit') THEN userId END) claims,
+          COUNT(DISTINCT CASE WHEN createdAt < ${start} AND amountKobo > 0 AND entryType IN ('task_reward', 'registration_reward', 'manual_credit') THEN userId END) previousClaims,
+          COALESCE(SUM(CASE WHEN createdAt >= ${start} AND amountKobo > 0 AND entryType IN ('task_reward', 'registration_reward', 'manual_credit') THEN amountKobo ELSE 0 END), 0) credits,
+          COALESCE(SUM(CASE WHEN createdAt >= ${start} AND entryType IN ('redemption', 'refund') THEN -amountKobo ELSE 0 END), 0) redeemed,
           COALESCE(SUM(CASE WHEN createdAt >= ${start} THEN amountKobo ELSE 0 END), 0) movement
         FROM VoucherLedger WHERE status = 'approved' AND createdAt >= ${previousStart} AND createdAt < ${end}`;
       const pending = await tx.voucherSubmission.count({ where: { status: 'pending_review', confirmedAt: { gte: start, lt: end } } });
@@ -126,17 +127,18 @@ export class GrowthService {
           previousGrossSalesKobo: sumPaid(true, 'kobo'), vouchersClaimed: number(vouchers[0].claims), previousVouchersClaimed: number(vouchers[0].previousClaims) },
         growth, social,
         activation: { registered: number(activated.registered), assessed: number(activated.assessed), connected: number(activated.connected), purchased: number(activated.purchased) },
-        voucher: { approvedKobo: number(vouchers[0].credits), netMovementKobo: number(vouchers[0].movement), redeemedKobo: null,
-          pending, approvedFollows, redemptionAvailable: false },
+        voucher: { approvedKobo: number(vouchers[0].credits), netMovementKobo: number(vouchers[0].movement),
+          redeemedKobo: Math.max(0, number(vouchers[0].redeemed)),
+          pending, approvedFollows, redemptionAvailable: true },
         definitions: [
           'Account totals reflect current roles and accounts registered through the period end; deleted accounts and historical role changes are not reconstructed.',
           'Products are current stored product records, not distinct medicines or historical inventory. Active statuses: in_stock, active, available.',
           'Gross sales count successful NGN payments by paid date, falling back to creation date; they are not HLS revenue. Refunded payments are excluded.',
-          'Vouchers claimed means unique users receiving approved task or registration credits during the period, not voucher redemptions.',
+          'Vouchers claimed means unique users receiving approved task, registration or manual credits during the period, not voucher redemptions.',
           'Activation milestones are independent counts in the new-Benfek cohort, measured through the period end using current saved state. They are not a strict funnel.',
           'Pharmacy connected requires an accepted pharmacy request, not a typed pharmacy name. Missing historical completion timestamps limit retrospective activation accuracy.',
           'Follower changes compare the last snapshot before the period with the latest snapshot through its end. Missing snapshots are unavailable, not zero.',
-          'Voucher redemption is not implemented and is unavailable. Net movement is approved ledger activity, not the closing voucher balance.',
+          'Redeemed voucher amount measures medication voucher redemptions minus voucher refunds during the period (in kobo). Net movement is approved ledger activity, not the closing voucher balance.',
         ],
       };
     }, { isolationLevel: 'RepeatableRead', timeout: 30000, maxWait: 20000 });
@@ -154,7 +156,7 @@ export function growthCsv(data: Awaited<ReturnType<GrowthService['overview']>>) 
     ['Active products (current)', data.totals.activeProducts], ['Uploaded products (current)', data.totals.uploadedProducts],
     ['Paid orders', data.activity.paidOrders], ['Gross sales (kobo; not HLS revenue)', data.activity.grossSalesKobo],
     ['Vouchers claimed (unique users)', data.activity.vouchersClaimed], ['Approved voucher credits (kobo)', data.voucher.approvedKobo],
-    ['Redeemed voucher amount', null], ['Net voucher movement (kobo)', data.voucher.netMovementKobo], ['Awaiting review', data.voucher.pending],
+    ['Redeemed voucher amount (kobo)', data.voucher.redemptionAvailable ? data.voucher.redeemedKobo : null], ['Net voucher movement (kobo)', data.voucher.netMovementKobo], ['Awaiting review', data.voucher.pending],
     ['Cohort registered', data.activation.registered], ['Cohort assessed', data.activation.assessed], ['Cohort pharmacy connected', data.activation.connected], ['Cohort purchased', data.activation.purchased],
     [], ['Day', 'New Benfeks', 'Total Benfeks', 'New principals', 'Total principals'],
     ...data.growth.map(row => [row.day, row.newBenfeks, row.benfeks, row.newPrincipals, row.principals]),

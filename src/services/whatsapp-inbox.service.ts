@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'crypto';
 import { stat } from 'fs/promises';
 import { ReplySchema, InboxReply, UploadSchema } from '../DTOs/whatsapp-inbox.dto';
 import { AppError } from '../utilities/errors';
+import { AdminDiagnosticError } from '../utilities/admin-diagnostics.utility';
 import { graphConfig, MEDIA_KINDS, providerSha256, safeFilename, withinWindow } from '../utilities/whatsapp-inbox.utility';
 import { getPhoneSearchVariants } from '../utilities/contact-normalizer.utility';
 import { WhatsAppCloudService } from './whatsapp-cloud.service';
@@ -177,7 +178,8 @@ export class WhatsAppInboxService {
       status: { in: ['quarantined', 'processing', 'pending'] }, createdAt: { gte: new Date(Date.now() - 3600000) } } });
     if (count >= 20) throw new AppError('Too many pending uploads; wait for processing', 429);
     const attachmentId = randomUUID(), key = `whatsapp/pending/${attachmentId}`;
-    await this.media.put(key, file.path, 'application/octet-stream');
+    try { await this.media.put(key, file.path, 'application/octet-stream'); }
+    catch (error) { throw new AdminDiagnosticError(error, 'storage_upload'); }
     try {
       return await this.prisma.$transaction(async tx => {
       const result = await tx.whatsAppAttachment.create({ data: {
@@ -188,7 +190,10 @@ export class WhatsAppInboxService {
       await tx.whatsAppAudit.create({ data: { actorId, action: 'attachment_uploaded', conversationId: id, entityId: attachmentId } });
       return result;
       });
-    } catch (error) { await this.media.remove(key); throw error; }
+    } catch (error) {
+      await this.media.remove(key).catch(() => undefined);
+      throw new AdminDiagnosticError(error, 'attachment_record');
+    }
   }
 
   async attachment(actorId: number, id: string, access = false) {
