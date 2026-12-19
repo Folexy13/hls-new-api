@@ -3,6 +3,9 @@ import { AppError } from './errors';
 import { ResponseUtil } from './response.utility';
 
 const hints: Record<string, string> = {
+  CLOUDINARY_NOT_CONFIGURED: 'Configure the Cloudinary cloud name, API key, and API secret on this backend.',
+  CLOUDINARY_AUTH_REJECTED: 'Cloudinary rejected the backend credentials or access to the asset.',
+  CLOUDINARY_UPLOAD_REJECTED: 'Check the Cloudinary account upload limits and the requested asset settings.',
   STORAGE_BUCKET_MISSING: 'Configure AWS_S3_BUCKET on this backend.',
   VOICE_CONVERSION_UNAVAILABLE: 'Check the bundled FFmpeg executable and the input recording.',
   CODEC_VALIDATION_UNAVAILABLE: 'Check the bundled FFprobe executable and the input media.',
@@ -40,9 +43,11 @@ export function adminDiagnostic(error: unknown, stage: string) {
     'Voice conversion is unavailable': 'VOICE_CONVERSION_UNAVAILABLE',
     'Media codec validation is unavailable': 'CODEC_VALIDATION_UNAVAILABLE',
   } as Record<string, string>)[error.message] : undefined;
-  const candidate = [knownMessageCode, value?.code, value?.name].find(code => typeof code === 'string' && Object.prototype.hasOwnProperty.call(hints, code));
+  const cloudinaryCode = [401, 403].includes(value?.http_code) ? 'CLOUDINARY_AUTH_REJECTED'
+    : value?.http_code === 400 ? 'CLOUDINARY_UPLOAD_REJECTED' : undefined;
+  const candidate = [knownMessageCode, value?.code, value?.name, cloudinaryCode].find(code => typeof code === 'string' && Object.prototype.hasOwnProperty.call(hints, code));
   const code = candidate || (error instanceof AppError ? 'APPLICATION_ERROR' : 'UNCLASSIFIED_ERROR');
-  const http = value?.response?.status ?? value?.$metadata?.httpStatusCode;
+  const http = value?.response?.status ?? value?.$metadata?.httpStatusCode ?? value?.http_code;
   const provider = value?.response?.data?.error;
   const integer = (number: unknown) => Number.isSafeInteger(number) && Number(number) >= 0 ? Number(number) : undefined;
   return {

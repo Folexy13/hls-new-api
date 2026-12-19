@@ -13,7 +13,6 @@ import { AdminDiagnosticError, respondAdminDiagnostic } from '../utilities/admin
 import { graphConfig, WHATSAPP_CONFIGURATION_ERRORS } from '../utilities/whatsapp-inbox.utility';
 import { logError } from '../utilities/safe-logger.utility';
 import { WhatsAppInboxService } from '../services/whatsapp-inbox.service';
-import { config } from '../config/config';
 
 export function createAdminInboxRoutes(container: Container) {
   const router = Router(), inbox = container.get(WhatsAppInboxService);
@@ -33,7 +32,7 @@ export function createAdminInboxRoutes(container: Container) {
   };
   router.use(container.get(AuthGuard).verify());
   router.use(async (req, _res, next) => { try { await inbox.authorize(actor(req)); next(); } catch (error) { next(error); } });
-  router.get('/access', run(async (_req, res) => ResponseUtil.success(res, { allowed: true, storageConfigured: Boolean(config.whatsapp.mediaBucket) })));
+  router.get('/access', run(async (_req, res) => ResponseUtil.success(res, { allowed: true, storageConfigured: inbox.media.isConfigured() })));
   router.get('/admins', run(async (_req, res) => ResponseUtil.success(res, { items: await inbox.prisma.user.findMany({ where: { role: 'admin' },
     select: { id: true, firstName: true, lastName: true }, orderBy: { id: 'asc' }, take: 100 }) })));
   router.get('/templates', run(async (_req, res) => ResponseUtil.success(res, { items: await inbox.templates() })));

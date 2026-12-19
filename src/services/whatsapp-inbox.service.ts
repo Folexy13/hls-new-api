@@ -178,20 +178,21 @@ export class WhatsAppInboxService {
       status: { in: ['quarantined', 'processing', 'pending'] }, createdAt: { gte: new Date(Date.now() - 3600000) } } });
     if (count >= 20) throw new AppError('Too many pending uploads; wait for processing', 429);
     const attachmentId = randomUUID(), key = `whatsapp/pending/${attachmentId}`;
-    try { await this.media.put(key, file.path, 'application/octet-stream'); }
+    let storageKey: string;
+    try { storageKey = await this.media.put(key, file.path, 'application/octet-stream'); }
     catch (error) { throw new AdminDiagnosticError(error, 'storage_upload'); }
     try {
       return await this.prisma.$transaction(async tx => {
       const result = await tx.whatsAppAttachment.create({ data: {
         id: attachmentId, conversationId: id, uploadedById: actorId, kind: input.kind,
         filename: safeFilename(file.originalname), mimeType: file.mimetype, byteSize: (await stat(file.path)).size,
-        voice: input.recording === 'true', recording: input.recording === 'true', storageKey: key, status: 'pending',
+        voice: input.recording === 'true', recording: input.recording === 'true', storageKey, status: 'pending',
       }, select: attachmentSelect });
       await tx.whatsAppAudit.create({ data: { actorId, action: 'attachment_uploaded', conversationId: id, entityId: attachmentId } });
       return result;
       });
     } catch (error) {
-      await this.media.remove(key).catch(() => undefined);
+      await this.media.remove(storageKey).catch(() => undefined);
       throw new AdminDiagnosticError(error, 'attachment_record');
     }
   }
