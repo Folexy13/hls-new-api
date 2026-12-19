@@ -14,6 +14,7 @@ import { normalizeEmail, normalizePhone } from "../utilities/contact-normalizer.
 import { ensureOperationalQuizCodeForBenfek } from "../utilities/benfek-link.utility";
 import { EmailDeliveryService } from "./email-delivery.service";
 import { NotificationWorkflowService } from './notification-workflow.service';
+import { VoucherService } from './voucher.service';
 
 const HLS_PHARMACY_NAME = "HLS Pharmacy";
 
@@ -354,6 +355,9 @@ export class AuthService {
         email: user.email,
         phone: user.phone,
       });
+      await new VoucherService(this.prisma)
+        .issueRegistrationReward(user.id)
+        .catch(error => logError("[Voucher] Unreferred registration reward failed", error));
     }
 
     await this.workflows.syncPharmacySelection(user.id).catch(error => logError("[Pharmacy] Selection notification failed", error?.message));

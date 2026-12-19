@@ -90,6 +90,13 @@ model User {
   wallet        Wallet?
   voucherSubmissions VoucherSubmission[]
   voucherLedger VoucherLedger[]
+  voucherRegistrationClaim VoucherRegistrationClaim?
+  voucherRedemptions VoucherRedemption[] @relation("VoucherRedemptionBenfek")
+  pharmacyRedemptions VoucherRedemption[] @relation("VoucherRedemptionPharmacy")
+  pharmacyInvitationsSent PharmacyInvitation[] @relation("PharmacyInvitationBenfek")
+  pharmacyInvitationsLinked PharmacyInvitation[] @relation("PharmacyInvitationPrincipal")
+  linkedPharmacyRequests PharmacyRequest[] @relation("PharmacyRequestPrincipal")
+  voucherPushSubscriptions VoucherPushSubscription[]
   withdrawals   Withdrawal[]
   principalCredits PrincipalCredit[]
   nutrient      NutrientType?  // One-to-one relation, no fields/references here
@@ -254,6 +261,7 @@ model Supplement {
   cartItems   CartItem[]
   orderItems  OrderItem[]
   researcherPackItems ResearcherPackItem[]
+  voucherRedemptions VoucherRedemption[]
   createdAt   DateTime    @default(now())
   updatedAt   DateTime    @updatedAt
 }
@@ -324,6 +332,7 @@ model Order {
   user            User?       @relation(fields: [userId], references: [id], onDelete: SetNull)
   items           OrderItem[]
   payment         Payment?
+  voucherRedemptions VoucherRedemption[]
   status          String      @default("pending") // pending, paid, processing, shipped, delivered, cancelled
   total           Float       // Total price of the order
   totalQuantity   Int         @default(0) // Total number of items in the order
@@ -468,6 +477,11 @@ model VoucherLedger {
   user User @relation(fields: [userId], references: [id], onDelete: Restrict)
   submissionId Int?
   submission VoucherSubmission? @relation(fields: [submissionId], references: [id], onDelete: Restrict)
+  redemptionId Int?
+  redemption VoucherRedemption? @relation(fields: [redemptionId], references: [id], onDelete: Restrict)
+  relatedEntryId Int?
+  actorId Int?
+  note String? @db.VarChar(500)
   eventKey String @unique @db.VarChar(191)
   entryType String @db.VarChar(32)
   status String @db.VarChar(32)
@@ -475,6 +489,107 @@ model VoucherLedger {
   createdAt DateTime @default(now())
 
   @@index([userId, status, createdAt])
+  @@index([entryType, createdAt])
+  @@index([relatedEntryId])
+  @@index([redemptionId])
+}
+
+model VoucherSetting {
+  id Int @id @default(1)
+  registrationRewardEnabled Boolean @default(true)
+  registrationRewardKobo Int @default(200000)
+  registrationRequiresApproval Boolean @default(false)
+  manualLoadingEnabled Boolean @default(false)
+  pendingCountsTowardCapacity Boolean @default(true)
+  updatedBy Int?
+  updatedAt DateTime @updatedAt
+}
+
+model VoucherRegistrationClaim {
+  id Int @id @default(autoincrement())
+  userId Int @unique
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+  status String @default("approved") @db.VarChar(32)
+  rewardKobo Int @default(200000)
+  reviewedBy Int?
+  reviewedAt DateTime?
+  rejectReason String? @db.VarChar(500)
+  createdAt DateTime @default(now())
+
+  @@index([status, createdAt])
+}
+
+model PharmacyInvitation {
+  id Int @id @default(autoincrement())
+  code String @unique @db.VarChar(32)
+  benfekId Int
+  benfek User @relation("PharmacyInvitationBenfek", fields: [benfekId], references: [id], onDelete: Restrict)
+  pharmacyUserId Int?
+  pharmacyUser User? @relation("PharmacyInvitationPrincipal", fields: [pharmacyUserId], references: [id], onDelete: SetNull)
+  pharmacyName String @db.VarChar(191)
+  pharmacyPhone String? @db.VarChar(64)
+  pharmacyEmail String? @db.VarChar(191)
+  status String @default("pending") @db.VarChar(32)
+  linkedAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([benfekId, status])
+  @@index([pharmacyUserId, status])
+  @@index([pharmacyPhone])
+  @@index([pharmacyEmail])
+}
+
+model VoucherRedemption {
+  id Int @id @default(autoincrement())
+  code String @unique @db.VarChar(32)
+  benfekId Int
+  benfek User @relation("VoucherRedemptionBenfek", fields: [benfekId], references: [id], onDelete: Restrict)
+  pharmacyUserId Int
+  pharmacyUser User @relation("VoucherRedemptionPharmacy", fields: [pharmacyUserId], references: [id], onDelete: Restrict)
+  orderId Int?
+  order Order? @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  supplementId Int?
+  supplement Supplement? @relation(fields: [supplementId], references: [id], onDelete: SetNull)
+  medicationName String @db.VarChar(191)
+  itemCategory String @db.VarChar(64)
+  quantity Int @default(1)
+  totalAmountKobo Int
+  voucherAmountKobo Int
+  remainingPaymentKobo Int
+  remainingPaymentStatus String @default("not_required") @db.VarChar(32)
+  remainingPaymentMethod String? @db.VarChar(32)
+  remainingPaymentRef String? @db.VarChar(128)
+  remainingPaymentConfirmedBy Int?
+  remainingPaymentConfirmedAt DateTime?
+  status String @default("pending_payment") @db.VarChar(32)
+  settlementStatus String @default("unsettled") @db.VarChar(32)
+  settledAt DateTime?
+  settledBy Int?
+  settlementRef String? @db.VarChar(128)
+  idempotencyKey String @unique @db.VarChar(64)
+  ledger VoucherLedger[]
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([benfekId, createdAt])
+  @@index([pharmacyUserId, status, createdAt])
+  @@index([status, settlementStatus, createdAt])
+}
+
+model VoucherPushSubscription {
+  id Int @id @default(autoincrement())
+  userId Int
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  channel String @default("web_push") @db.VarChar(32)
+  endpoint String @unique @db.VarChar(500)
+  p256dh String? @db.VarChar(255)
+  auth String? @db.VarChar(255)
+  enabled Boolean @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId, enabled])
 }
 
 model Withdrawal {
@@ -666,6 +781,8 @@ model PharmacyRequest {
   id           Int @id @default(autoincrement())
   userId       Int @unique
   user         User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  pharmacyUserId Int?
+  pharmacyUser User? @relation("PharmacyRequestPrincipal", fields: [pharmacyUserId], references: [id], onDelete: SetNull)
   pharmacyName String @db.Text
   pharmacyPhone String? @db.VarChar(64)
   version      Int @default(1)
@@ -674,6 +791,8 @@ model PharmacyRequest {
   acceptedAt   DateTime?
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
+
+  @@index([pharmacyUserId])
 }
 
 model SupportReply {
