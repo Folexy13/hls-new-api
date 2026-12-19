@@ -326,10 +326,12 @@ export class ResearcherController {
 
       const itemData = data.items || (data.supplementIds || []).map((id: number) => ({ id, quantity: 1 }));
       const activeIds = itemData.map((i: any) => i.id);
-      const liveSupplements = await this.prisma.supplement.findMany({
-        where: { id: { in: activeIds } },
-        select: { id: true, price: true },
-      });
+      const liveSupplements = this.prisma.supplement?.findMany
+        ? await this.prisma.supplement.findMany({
+            where: { id: { in: activeIds } },
+            select: { id: true, price: true },
+          })
+        : [];
       const priceById = new Map(liveSupplements.map((s) => [s.id, Math.round(Number(s.price || 0) * 100)]));
       const computedTotalKobo = itemData.reduce(
         (sum: number, item: any) => sum + (priceById.get(Number(item.id)) || 0) * Math.max(1, Number(item.quantity) || 1),
