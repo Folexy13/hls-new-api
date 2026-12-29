@@ -164,7 +164,8 @@ export class AccountService {
       }
 
       await tx.user.delete({ where: { id: user.id } });
-    });
+      // Many steps against a remote database: the default limit of 5 seconds is too short
+    }, { timeout: 30000, maxWait: 15000 });
 
     return {
       id: user.id,

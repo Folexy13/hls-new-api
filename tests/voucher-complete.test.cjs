@@ -524,3 +524,16 @@ test('DEF-0027: an old invitation cannot take a Benfek back from the pharmacy th
   await link(3); // a new invitation works
   assert.equal(await linked(), 3);
 });
+
+test('DEF-0033: a sale or redemption waits for a free connection instead of failing after 2 seconds', async () => {
+  const { voucherService, redemptionService } = createHarness();
+  const db = redemptionService.prisma, waits = [], run = db.$transaction;
+  db.$transaction = (work, options) => { waits.push(options?.maxWait); return run(work, options); };
+  await voucherService.issueRegistrationReward(2); waits.length = 0;
+  const invite = await redemptionService.createPharmacyInvitation(2, { pharmacyName: 'Green Cross Pharmacy', pharmacyUserId: 3 });
+  await redemptionService.acceptPharmacyInvitation(3, { invitationId: invite.id });
+  const { id } = await redemptionService.redeem(2, { supplementId: 10, quantity: 1, voucherAmountKobo: 100000 }, 'w');
+  await redemptionService.confirmRemainingPayment(3, 'principal', id, { paymentMethod: 'cash' });
+  await redemptionService.recordPrincipalPurchase(3, { supplementId: 10, quantity: 1, paymentMethod: 'cash' });
+  assert.deepEqual(waits, [15000, 15000, 15000, 15000, 15000]);
+});

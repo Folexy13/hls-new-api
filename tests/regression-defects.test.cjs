@@ -92,7 +92,7 @@ async function accountDb(role, rows) {
   const match = (row, where) => Object.entries(where).every(([k, v]) => row[k] === v);
   const blocks = (row, id) => [row.userId, row.benfekId, row.pharmacyUserId].includes(id);
   const db = new Proxy({}, { get: (_, name) => {
-    if (name === '$transaction') return (work) => work(db);
+    if (name === '$transaction') return (work, options) => { assert.ok(options?.timeout >= 30000, 'needs more than the default 5 seconds'); return work(db); };
     if (name === '$queryRaw') return async () => [];
     const list = t[name] || [];
     return {
