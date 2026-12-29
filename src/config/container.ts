@@ -85,7 +85,8 @@ const buildMariaDbPoolConfig = (databaseUrl: string): PrismaMariaDbConfig => {
 };
 
 const adapter = new PrismaMariaDb(buildMariaDbPoolConfig(process.env.DATABASE_URL));
-const prisma = new PrismaClient({ adapter });
+// Prisma's defaults (2 s to get a connection, 5 s to finish) are too short for a remote database and a small pool.
+const prisma = new PrismaClient({ adapter, transactionOptions: { maxWait: 15000, timeout: 15000 } });
 container.bind<PrismaClient>('PrismaClient').toConstantValue(prisma as any);
 
 // Bind repositories

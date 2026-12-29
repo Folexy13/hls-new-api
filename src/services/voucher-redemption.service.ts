@@ -313,7 +313,7 @@ export class VoucherRedemptionService {
       }
 
       return created;
-    }, { timeout: 15000 });
+    }, { timeout: 15000, maxWait: 15000 });
 
     return {
       id: invitation.id,
@@ -448,7 +448,7 @@ export class VoucherRedemptionService {
       );
 
       return { invitation: updated, benfekId: invitation.benfekId, message: msg };
-    }, { timeout: 15000 });
+    }, { timeout: 15000, maxWait: 15000 });
 
     if (result.message) {
       void this.externalNotifications.dispatchExternalChannels(
@@ -778,7 +778,7 @@ export class VoucherRedemptionService {
         msg,
       );
       return { redemption: updated, notify: true, message: msg };
-    }, { timeout: 15000 });
+    }, { timeout: 15000, maxWait: 15000 });
 
     if (result.notify && result.message) {
       void this.externalNotifications.dispatchExternalChannels(
@@ -834,7 +834,7 @@ export class VoucherRedemptionService {
       );
 
       return this.shapeRedemption(updated);
-    }, { timeout: 15000 });
+    }, { timeout: 15000, maxWait: 15000 });
   }
 
   async refundRedemption(adminId: number, redemptionId: number, reason: string) {
@@ -882,7 +882,7 @@ export class VoucherRedemptionService {
       );
 
       return { redemption: updated, notify: true, message: msg };
-    }, { timeout: 15000 });
+    }, { timeout: 15000, maxWait: 15000 });
 
     if (result.notify && result.message) {
       void this.externalNotifications.dispatchExternalChannels(result.redemption.benfekId, 'Voucher refunded', result.message, '/benfek/voucher');
@@ -1186,6 +1186,6 @@ export class VoucherRedemptionService {
         status: 'Completed',
         createdAt: order.createdAt.toISOString(),
       };
-    }, { timeout: 15000 });
+    }, { timeout: 15000, maxWait: 15000 });
   }
 }
