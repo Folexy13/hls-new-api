@@ -739,12 +739,27 @@ export class QuizCodeController extends BaseController {
         return;
       }
 
-      const id = parseInt(req.params.id as any);
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        ResponseUtil.error(res, 'Invalid quiz code identifier', 400);
+        return;
+      }
+
+      // Another principal's Benfek is reported as missing, so its existence is not revealed.
+      const owned = await this.prisma.quizCode.findFirst({ where: { id, createdBy: user.id }, select: { id: true } });
+      if (!owned) {
+        ResponseUtil.error(res, 'Quiz code not found', 404);
+        return;
+      }
 
       await this.quizCodeRepository.delete(id);
 
       ResponseUtil.success(res, null, 'Quiz code deleted successfully');
     } catch (error: any) {
+      if (error.code === 'P2025') {
+        ResponseUtil.error(res, 'Quiz code not found', 404);
+        return;
+      }
       ResponseUtil.error(res, 'Failed to delete quiz code', 500, error);
     }
   };
@@ -811,7 +826,19 @@ export class QuizCodeController extends BaseController {
         return;
       }
 
-      const id = parseInt(req.params.id as any);
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        ResponseUtil.error(res, 'Invalid quiz code identifier', 400);
+        return;
+      }
+
+      // Another principal's Benfek is reported as missing, so its existence is not revealed.
+      const owned = await this.prisma.quizCode.findFirst({ where: { id, createdBy: user.id }, select: { id: true } });
+      if (!owned) {
+        ResponseUtil.error(res, 'Quiz code not found', 404);
+        return;
+      }
+
       const { allergies, scares, familyCondition, medications, currentConditions, hasCurrentCondition } = req.body;
 
       const updated = await this.quizCodeRepository.updateBenfekHealthDetails(id, {

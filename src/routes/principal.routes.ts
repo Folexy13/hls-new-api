@@ -24,7 +24,8 @@ export const createPrincipalRoutes = (container: Container): Router => {
   const voucherService = new VoucherService(prisma);
   const redemptionService = new VoucherRedemptionService(prisma, voucherService);
 
-  router.post('/', authenticatedHandler(principalController.createPrincipal.bind(principalController)));
+  // Principals sign themselves up through /auth/register; creating one directly is for admins.
+  router.post('/', authGuard.verify(), authenticatedHandler(principalController.createPrincipal.bind(principalController)));
   router.get('/me', authGuard.verify(), authenticatedHandler(principalController.getMe.bind(principalController)));
   router.put('/me', authGuard.verify(), authenticatedHandler(principalController.updateMe.bind(principalController)));
   router.get('/me/income-summary', authGuard.verify(), authenticatedHandler(principalController.getIncomeSummary.bind(principalController)));

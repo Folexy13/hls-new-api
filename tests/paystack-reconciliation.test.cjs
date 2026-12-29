@@ -121,7 +121,9 @@ test('a failed nutrient-pack payment recovers and credits its principal exactly 
   await Promise.all([h.run(), h.run()]);
   assert.equal(h.state().payment.status, 'success'); assert.equal(h.state().walletWrites, 1);
   assert.ok(h.state().wallet.balance > 0); assert.equal(h.state().credits.length, 1);
-  assert.equal(h.state().credits[0].paymentId, 7); assert.equal(h.state().stockWrites, 0);
+  assert.equal(h.state().credits[0].paymentId, 7);
+  // Stock is taken once however often the payment is reported, and the shop cart is left alone
+  assert.equal(h.state().stockWrites, 1); assert.equal(h.state().stock, 18); assert.equal(h.state().cartClears, 0);
   assert.equal(h.state().jobs.length, 1); assert.equal(h.emails.length, 1);
 });
 

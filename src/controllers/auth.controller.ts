@@ -9,6 +9,7 @@ import {
   RegisterUserSchema,
   RefreshTokenSchema,
   DeleteAccountSchema,
+  ResetPasswordSchema,
   RegisterBenfekSchema,
   RegisterUnreferredBenfekSchema
 } from '../DTOs/auth.dto';
@@ -304,10 +305,11 @@ export class AuthController extends BaseController {
 
   resetPassword: RequestHandler = async (req: Request, res: Response) => {
     try {
-      const { token, newPassword } = req.body;
-      if (!token) {
-        return ResponseUtil.error(res, 'Token is required', 400);
+      const parsed = ResetPasswordSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        return ResponseUtil.error(res, parsed.error.issues[0].message, 400);
       }
+      const { token, newPassword } = parsed.data;
       const result = await this.authService.resetPassword(token, newPassword);
       return ResponseUtil.success(res, result, 'Password reset successfully.');
     } catch (error) {

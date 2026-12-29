@@ -15,6 +15,15 @@ export class NutrientTypeController extends BaseController {
     super(container);
   }
 
+  /** Assessments are health records: staff may read all of them, everyone else only their own. */
+  private canReadAll(req: Request): boolean {
+    return ['researcher', 'admin'].includes((req as any).user.role);
+  }
+
+  private canRead(req: Request, nutrientType: { userId: number } | null): boolean {
+    return Boolean(nutrientType) && (this.canReadAll(req) || nutrientType!.userId === (req as any).user.id);
+  }
+
   /**
    * @swagger
    * /api/v2/nutrient-types:
@@ -42,7 +51,7 @@ export class NutrientTypeController extends BaseController {
   async getNutrientTypes(req: Request, res: Response) {
     const page = parseInt(req.query.page as string) || 1;
     const limit = parseInt(req.query.limit as string) || 10;
-    const result = await this.nutrientTypeService.findAll(page, limit);
+    const result = await this.nutrientTypeService.findAll(page, limit, this.canReadAll(req) ? undefined : (req as any).user.id);
     return ResponseUtil.success(res, result.nutrientTypes, 'Nutrient types retrieved', 200, { pagination: { total: result.total, page, limit, totalPages: Math.ceil(result.total / limit), hasNextPage: page * limit < result.total, hasPrevPage: page > 1 } });
   }
 
@@ -67,7 +76,7 @@ export class NutrientTypeController extends BaseController {
   async getNutrientTypeById(req: Request, res: Response) {
     const id = parseInt(req.params.id as any);
     const nutrientType = await this.nutrientTypeService.findById(id);
-    if (!nutrientType) return ResponseUtil.error(res, 'Nutrient type not found', 404);
+    if (!this.canRead(req, nutrientType)) return ResponseUtil.error(res, 'Nutrient type not found', 404);
     return ResponseUtil.success(res, nutrientType, 'Nutrient type retrieved');
   }
 
@@ -93,7 +102,7 @@ export class NutrientTypeController extends BaseController {
     const parse = GetNutrientTypeByCodeSchema.safeParse({ code: req.params.code });
     if (!parse.success) return ResponseUtil.error(res, 'Invalid code', 400, parse.error);
     const nutrientType = await this.nutrientTypeService.findByCode(parse.data.code);
-    if (!nutrientType) return ResponseUtil.error(res, 'Nutrient type not found', 404);
+    if (!this.canRead(req, nutrientType)) return ResponseUtil.error(res, 'Nutrient type not found', 404);
     return ResponseUtil.success(res, nutrientType, 'Nutrient type retrieved');
   }
 

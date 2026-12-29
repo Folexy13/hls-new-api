@@ -15,6 +15,8 @@ import {
   VerifyBenfekCodeSchema,
 } from '../DTOs/researcher.dto';
 import { formatHealthField } from '../utilities/health-field.utility';
+import { AppError } from '../utilities/errors';
+import { assertFutureExpiry, unavailableReason } from '../utilities/product-availability.utility';
 import { SupplementService } from '../services/supplement.service';
 import { calculatePackBudgets, stripBenfekPii } from '../services/researcher-clinical-engine.service';
 
@@ -33,7 +35,7 @@ export class ResearcherController {
   }
 
   private ensureResearcher(req: AuthenticatedRequest, res: Response): boolean {
-    if (!['researcher', 'principal'].includes(req.user.role)) {
+    if (req.user.role !== 'researcher') {
       ResponseUtil.error(res, 'Only researchers can access this resource', 403);
       return false;
     }
@@ -41,7 +43,6 @@ export class ResearcherController {
   }
 
   private isChecker(req: AuthenticatedRequest): boolean {
-    if (req.user.role === 'principal') return true;
     return req.user.role === 'researcher'; // Experimental: allow all researchers access
   }
 
@@ -247,6 +248,7 @@ export class ResearcherController {
       if (data.wholesalers?.length && !this.isChecker(req)) {
         return ResponseUtil.error(res, 'Wholesaler details require checker access', 403);
       }
+      assertFutureExpiry(data.expiryDate);
       const { sourceImageSupplementId, ...supplementData } = data;
       const reusedImageUrl = await this.supplementService.resolveReusableImage(sourceImageSupplementId);
       const supplement = await this.prisma.supplement.create({
@@ -281,6 +283,10 @@ export class ResearcherController {
       if (data.wholesalers !== undefined && !this.isChecker(req)) {
         return ResponseUtil.error(res, 'Wholesaler details require checker access', 403);
       }
+      if (data.expiryDate) {
+        const current = await this.prisma.supplement.findUnique({ where: { id }, select: { expiryDate: true } });
+        assertFutureExpiry(data.expiryDate, current?.expiryDate);
+      }
       const supplement = await this.prisma.supplement.update({
         where: { id },
         data: {
@@ -299,6 +305,7 @@ export class ResearcherController {
       return ResponseUtil.success(res, { supplement }, 'Supplement updated');
     } catch (error) {
       if (error instanceof ZodError) return ResponseUtil.error(res, 'Validation failed', 400, error);
+      if (error instanceof AppError) return ResponseUtil.error(res, error, error.statusCode);
       return ResponseUtil.error(res, 'Failed to update supplement', 500, error);
     }
   };
@@ -328,8 +335,17 @@ export class ResearcherController {
       const activeIds = itemData.map((i: any) => i.id);
       const liveSupplements = await this.prisma.supplement.findMany({
         where: { id: { in: activeIds } },
-        select: { id: true, price: true },
+        select: { id: true, name: true, price: true, stock: true, status: true, expiryDate: true },
       });
+      if (data.status === 'dispatched') {
+        const liveById = new Map(liveSupplements.map((s) => [s.id, s]));
+        const problems = itemData
+          .map((item: any) => unavailableReason(liveById.get(Number(item.id)), Math.max(1, Number(item.quantity) || 1)))
+          .filter(Boolean);
+        if (problems.length) {
+          return ResponseUtil.error(res, `This pack cannot be dispatched: ${[...new Set(problems)].join('; ')}. Replace or remove these items.`, 409);
+        }
+      }
       const priceById = new Map(liveSupplements.map((s) => [s.id, Math.round(Number(s.price || 0) * 100)]));
       const computedTotalKobo = itemData.reduce(
         (sum: number, item: any) => sum + (priceById.get(Number(item.id)) || 0) * Math.max(1, Number(item.quantity) || 1),

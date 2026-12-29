@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { benfekAgeField, benfekHeightField, benfekNameField, benfekPhoneField, benfekWeightField } from './benfek-details.dto';
 import { CreatePrincipalProfileSchema, UpdatePrincipalProfileSchema } from './profiles.dto';
 
 const optionalMultiValueField = z
@@ -48,13 +49,13 @@ export const CreateBenfekUserSchema = CreatePrincipalProfileSchema.extend({
 
 export const CreateBenfekRecordSchema = z.object({
   notificationRemindersEnabled: z.boolean().optional().default(false),
-  benfekName: z.string().min(2, 'Name must be at least 2 characters'),
+  benfekName: benfekNameField,
   benfekEmail: z.string().email('Invalid email format').transform(val => val.trim()),
-  benfekPhone: z.string().min(10, 'Phone must be at least 10 characters'),
-  benfekAge: z.string().min(1, 'Age is required'),
+  benfekPhone: benfekPhoneField,
+  benfekAge: benfekAgeField,
   benfekGender: z.string().min(1, "Gender is required"),
-  benfekWeight: z.string().min(1, 'Weight is required'),
-  benfekHeight: z.string().min(1, 'Height is required'),
+  benfekWeight: benfekWeightField,
+  benfekHeight: benfekHeightField,
   allergies: optionalMultiValueField,
   scares: optionalMultiValueField,
   familyCondition: optionalMultiValueField,

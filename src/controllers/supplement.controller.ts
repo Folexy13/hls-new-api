@@ -1,5 +1,6 @@
 import { injectable } from 'inversify';
 import { Response } from 'express';
+import { ZodError } from 'zod';
 import { BaseController } from './base.controller';
 import { SupplementService } from '../services/supplement.service';
 import { ResponseUtil } from '../utilities/response.utility';
@@ -8,6 +9,21 @@ import { AuthenticatedRequest } from '../types/auth.types';
 import { CreateSupplementSchema, UpdateSupplementSchema, WholesalerPriceSchema, WholesalerUpdateSupplementSchema } from '../DTOs/supplement.dto';
 import { PaginationUtil } from '../utilities/pagination.utility';
 import { cloudinaryService } from '../utilities/cloudinary.utility';
+import { isExpired } from '../utilities/product-availability.utility';
+
+const MAX_ID = 2147483647; // Largest value the database id column holds
+
+/** Reads a product id from the URL. Returns null unless it is a whole number the database could hold. */
+const parseProductId = (value: unknown): number | null => {
+  const id = /^\d+$/.test(String(value)) ? Number(value) : 0;
+  return id > 0 && id <= MAX_ID ? id : null;
+};
+
+/** What shoppers may see: no supplier offers or contacts, and nothing about the owner beyond their role. */
+const toPublicSupplement = ({ wholesalers: _wholesalers, user, ...supplement }: any) => ({
+  ...supplement,
+  user: user ? { id: user.id, role: user.role } : null,
+});
 
 /**
  * @swagger
@@ -200,7 +216,7 @@ export class SupplementController extends BaseController {
       const { supplements, total } = await this.supplementService.findAll(pageNum, limitNum, filterUserId);
       
       return ResponseUtil.success(res, { 
-        supplements,
+        supplements: ['principal', 'researcher', 'admin'].includes(role) ? supplements : supplements.map(toPublicSupplement),
         meta: PaginationUtil.getPaginationMetadata(total, pageNum, limitNum)
       });
     } catch (error) {
@@ -235,14 +251,15 @@ export class SupplementController extends BaseController {
    */
   async getSupplementById(req: AuthenticatedRequest, res: Response) {
     try {
-      const supplementId = parseInt(req.params.id as any);
+      const supplementId = parseProductId(req.params.id);
+      if (supplementId === null) return ResponseUtil.error(res, 'Invalid supplement ID', 400);
       const supplement = await this.supplementService.findById(supplementId);
       
-      if (!supplement) {
+      if (!supplement || isExpired(supplement.expiryDate)) {
         return ResponseUtil.error(res, 'Supplement not found', 404);
       }
 
-      return ResponseUtil.success(res, { supplement });
+      return ResponseUtil.success(res, { supplement: toPublicSupplement(supplement) });
     } catch (error) {
       return ResponseUtil.error(res, error as string);
     }
@@ -284,7 +301,7 @@ export class SupplementController extends BaseController {
       }
 
       const supplements = await this.supplementService.findByNameAndBrand(name, brand);
-      return ResponseUtil.success(res, { supplements });
+      return ResponseUtil.success(res, { supplements: supplements.map(toPublicSupplement) });
     } catch (error) {
       return ResponseUtil.error(res, error as string);
     }
@@ -333,7 +350,7 @@ export class SupplementController extends BaseController {
       );
 
       return ResponseUtil.success(res, {
-        supplements,
+        supplements: supplements.map(toPublicSupplement),
         meta: PaginationUtil.getPaginationMetadata(total, pageNum, limitNum)
       });
     } catch (error) {
@@ -360,7 +377,7 @@ export class SupplementController extends BaseController {
         const priceHidden = supplement.user?.role === 'principal'
           && supplement.user?.showPricesToBenfeks === false;
         return {
-          ...supplement,
+          ...toPublicSupplement(supplement),
           price: priceHidden ? null : supplement.price,
           priceHidden,
         };
@@ -530,7 +547,7 @@ export class SupplementController extends BaseController {
       const supplement = await this.supplementService.create(req.user.id, data);
       return ResponseUtil.success(res, { supplement }, 'Supplement created successfully', 201);
     } catch (error: any) {
-      const status = error?.statusCode || error?.status || 500;
+      const status = error?.statusCode || error?.status || (error instanceof ZodError ? 400 : 500);
       return ResponseUtil.error(res, error, status);
     }
   }
@@ -573,12 +590,13 @@ export class SupplementController extends BaseController {
   async updateSupplement(req: AuthenticatedRequest, res: Response) {
     try {
       if (!this.ensurePrincipalRole(req, res)) return;
-      const supplementId = parseInt(req.params.id as any);
+      const supplementId = parseProductId(req.params.id);
+      if (supplementId === null) return ResponseUtil.error(res, 'Invalid supplement ID', 400);
       const data = UpdateSupplementSchema.parse(req.body);
       const supplement = await this.supplementService.update(supplementId, req.user.id, data);
       return ResponseUtil.success(res, { supplement });
-    } catch (error) {
-      return ResponseUtil.error(res, error as string);
+    } catch (error: any) {
+      return ResponseUtil.error(res, error, error?.statusCode || (error instanceof ZodError ? 400 : 500));
     }
   }
 
@@ -605,7 +623,8 @@ export class SupplementController extends BaseController {
   async deleteSupplement(req: AuthenticatedRequest, res: Response) {
     try {
       if (!this.ensurePrincipalRole(req, res)) return;
-      const supplementId = parseInt(req.params.id as any);
+      const supplementId = parseProductId(req.params.id);
+      if (supplementId === null) return ResponseUtil.error(res, 'Invalid supplement ID', 400);
       await this.supplementService.delete(supplementId, req.user.id);
       return ResponseUtil.success(res, null, 'Supplement deleted successfully');
     } catch (error) {
@@ -649,7 +668,7 @@ export class SupplementController extends BaseController {
       }
 
       const supplements = await this.supplementService.search(query, brand);
-      return ResponseUtil.success(res, { supplements });
+      return ResponseUtil.success(res, { supplements: supplements.map(toPublicSupplement) });
     } catch (error) {
       return ResponseUtil.error(res, error as string);
     }
