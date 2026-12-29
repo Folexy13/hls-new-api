@@ -125,7 +125,7 @@ export class CartController extends BaseController {
       const cart = await this.cartService.getCart(userId);
       return ResponseUtil.success(res, { cart });
     } catch (error) {
-      return ResponseUtil.error(res, error as string);
+      return ResponseUtil.fail(res, error);
     }
   }
 
@@ -166,7 +166,7 @@ export class CartController extends BaseController {
       const cart = await this.cartService.addToCart(userId, data);
       return ResponseUtil.success(res, { cart });
     } catch (error) {
-      return ResponseUtil.error(res, error as string);
+      return ResponseUtil.fail(res, error);
     }
   }
 
@@ -216,7 +216,7 @@ export class CartController extends BaseController {
       }
       return ResponseUtil.success(res, { cart });
     } catch (error) {
-      return ResponseUtil.error(res, error as string);
+      return ResponseUtil.fail(res, error);
     }
   }
 
@@ -257,7 +257,7 @@ export class CartController extends BaseController {
       }
       return ResponseUtil.success(res, { cart });
     } catch (error) {
-      return ResponseUtil.error(res, error as string);
+      return ResponseUtil.fail(res, error);
     }
   }
 
@@ -291,7 +291,7 @@ export class CartController extends BaseController {
       }
       return ResponseUtil.success(res, { cart });
     } catch (error) {
-      return ResponseUtil.error(res, error as string);
+      return ResponseUtil.fail(res, error);
     }
   }
 }

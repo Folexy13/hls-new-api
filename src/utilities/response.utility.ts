@@ -88,6 +88,13 @@ export class ResponseUtil {
     return res.status(statusCode).json(errorResponse);
   }
 
+  /** Replies with the error's own status: 400 for invalid input, the AppError's status, otherwise 500. */
+  static fail(res: Response, error: unknown): Response {
+    if (error instanceof ZodError) return this.error(res, error.errors[0]?.message || 'Validation failed', 400, error);
+    if (error instanceof AppError) return this.error(res, error.message, error.statusCode, error);
+    return this.error(res, error);
+  }
+
   private static formatError(error: any, statusCode: number): any {
     if (error instanceof ZodError) {
       return error.errors.map(err => ({

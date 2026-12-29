@@ -53,8 +53,21 @@ export class VoucherRedemptionService {
     );
   }
 
-  async resolveLinkedPharmacy(benfekId: number) {
-    const request = await this.prisma.pharmacyRequest.findUnique({
+  /**
+   * Takes stock only while enough is left, so two sales cannot share the last unit.
+   * Call it before creating the order: order lines lock the product row and could deadlock.
+   */
+  private async takeStock(tx: Prisma.TransactionClient, supplementId: number, quantity: number) {
+    const { count } = await tx.supplement.updateMany({
+      where: { id: supplementId, stock: { gte: quantity } },
+      data: { stock: { decrement: quantity } },
+    });
+    return count === 1;
+  }
+
+  /** Pass the transaction when inside one: a second connection per request can use up the pool. */
+  async resolveLinkedPharmacy(benfekId: number, db: Prisma.TransactionClient = this.prisma) {
+    const request = await db.pharmacyRequest.findUnique({
       where: { userId: benfekId },
       include: {
         pharmacyUser: {
@@ -80,7 +93,7 @@ export class VoucherRedemptionService {
       };
     }
 
-    const invitation = await this.prisma.pharmacyInvitation.findFirst({
+    const invitation = await db.pharmacyInvitation.findFirst({
       where: { benfekId, status: 'accepted', pharmacyUserId: { not: null } },
       orderBy: { linkedAt: 'desc' },
       include: {
@@ -381,21 +394,28 @@ export class VoucherRedemptionService {
         throw new AppError('This invitation is assigned to another pharmacy account.', 403, 'FORBIDDEN');
       }
 
+      // An accepted invitation works once; it must not undo the Benfek's later choice of pharmacy.
+      if (invitation.status === 'accepted') {
+        const linked = await this.resolveLinkedPharmacy(invitation.benfekId, tx);
+        if (linked?.id !== principalId) {
+          throw new AppError('This invitation has already been used and the Benfek has since changed pharmacy. Ask them for a new invitation.', 409, 'INVITATION_USED');
+        }
+        return { invitation, benfekId: invitation.benfekId, message: null };
+      }
+
       const now = new Date();
       const pharmacyName = this.displayPharmacyName(principal);
-      const updated = invitation.status === 'accepted'
-        ? invitation
-        : await tx.pharmacyInvitation.update({
-            where: { id: invitation.id },
-            data: {
-              pharmacyUserId: principalId,
-              pharmacyName,
-              pharmacyPhone: principal.phone || invitation.pharmacyPhone,
-              pharmacyEmail: principal.email,
-              status: 'accepted',
-              linkedAt: now,
-            },
-          });
+      const updated = await tx.pharmacyInvitation.update({
+        where: { id: invitation.id },
+        data: {
+          pharmacyUserId: principalId,
+          pharmacyName,
+          pharmacyPhone: principal.phone || invitation.pharmacyPhone,
+          pharmacyEmail: principal.email,
+          status: 'accepted',
+          linkedAt: now,
+        },
+      });
 
       await tx.pharmacyRequest.upsert({
         where: { userId: invitation.benfekId },
@@ -430,12 +450,14 @@ export class VoucherRedemptionService {
       return { invitation: updated, benfekId: invitation.benfekId, message: msg };
     }, { timeout: 15000 });
 
-    void this.externalNotifications.dispatchExternalChannels(
-      result.benfekId,
-      'Pharmacy linked for voucher spending',
-      result.message,
-      '/benfek/voucher',
-    );
+    if (result.message) {
+      void this.externalNotifications.dispatchExternalChannels(
+        result.benfekId,
+        'Pharmacy linked for voucher spending',
+        result.message,
+        '/benfek/voucher',
+      );
+    }
 
     return {
       id: result.invitation.id,
@@ -510,7 +532,7 @@ export class VoucherRedemptionService {
       const replay = await tx.voucherRedemption.findUnique({ where: { idempotencyKey } });
       if (replay) return { redemption: replay, isNew: false };
 
-      const linkedPharmacy = await this.resolveLinkedPharmacy(benfekId);
+      const linkedPharmacy = await this.resolveLinkedPharmacy(benfekId, tx);
       if (!linkedPharmacy) {
         throw new AppError('Link a qualifying pharmacy before spending your voucher.', 409, 'PHARMACY_REQUIRED');
       }
@@ -564,6 +586,9 @@ export class VoucherRedemptionService {
 
       let orderId: number | null = null;
       if (isFullyCovered) {
+        if (supplementId && !(await this.takeStock(tx, supplementId, quantity))) {
+          throw new AppError('Insufficient stock at the pharmacy for this medication.', 409, 'OUT_OF_STOCK');
+        }
         const order = await tx.order.create({
           data: {
             userId: benfekId,
@@ -586,12 +611,6 @@ export class VoucherRedemptionService {
           },
         });
         orderId = order.id;
-        if (supplementId) {
-          await tx.supplement.update({
-            where: { id: supplementId },
-            data: { stock: { decrement: quantity } },
-          });
-        }
       }
 
       const redemption = await tx.voucherRedemption.create({
@@ -644,7 +663,7 @@ export class VoucherRedemptionService {
       );
 
       return { redemption, isNew: true, benfekMessage, pharmacyId: linkedPharmacy.id, pharmacyMessage };
-    }, { timeout: 15000 });
+    }, { timeout: 15000, maxWait: 15000 });
 
     if (result.isNew && result.benfekMessage) {
       void this.externalNotifications.dispatchExternalChannels(benfekId, 'Voucher redeemed', result.benfekMessage, '/benfek/voucher');
@@ -688,6 +707,11 @@ export class VoucherRedemptionService {
           assertNotExpired(product, ' Do not take payment; ask an administrator to refund the voucher.');
           if (product && product.stock < redemption.quantity) throw outOfStock();
         }
+        if (redemption.supplementId) {
+          const taken = await this.takeStock(tx, redemption.supplementId, redemption.quantity);
+          // Another sale took the last units since the check above
+          if (!taken) throw outOfStock();
+        }
         const order = await tx.order.create({
           data: {
             userId: redemption.benfekId,
@@ -729,15 +753,6 @@ export class VoucherRedemptionService {
               }),
             },
           });
-        }
-
-        if (redemption.supplementId) {
-          const taken = await tx.supplement.updateMany({
-            where: { id: redemption.supplementId, stock: { gte: redemption.quantity } },
-            data: { stock: { decrement: redemption.quantity } },
-          });
-          // Another sale took the last units since the check above; undo the whole confirmation
-          if (!taken.count) throw outOfStock();
         }
       }
 
@@ -1118,6 +1133,10 @@ export class VoucherRedemptionService {
         benfekUserId = benfek.id;
       }
 
+      if (!(await this.takeStock(tx, product.id, input.quantity))) {
+        throw new AppError('Insufficient stock for this purchase.', 409, 'OUT_OF_STOCK');
+      }
+
       const unitPriceKobo = Math.round(product.price * 100);
       const totalKobo = unitPriceKobo * input.quantity;
       const orderNumber = shortCode('PUR');
@@ -1155,11 +1174,6 @@ export class VoucherRedemptionService {
             channel: 'in_pharmacy',
           }),
         },
-      });
-
-      await tx.supplement.update({
-        where: { id: product.id },
-        data: { stock: { decrement: input.quantity } },
       });
 
       return {

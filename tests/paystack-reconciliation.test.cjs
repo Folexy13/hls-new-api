@@ -32,9 +32,11 @@ function harness({ status = 'failed', pack = false } = {}) {
     },
     user: { findUnique: async ({ where }) => ({ id: where.id, role: 'benfek', firstName: 'Test', lastName: 'User',
       email: 'test@example.com', phone: '2349000000000' }) },
-    supplement: { update: async ({ data }) => {
+    supplement: { updateMany: async ({ where, data }) => {
       if (stockFailure) throw new Error('Stock write failed');
-      state.stock -= data.stock.decrement; state.stockWrites++;
+      if (state.stock < (where.stock.gte ?? where.stock.gt + 1)) return { count: 0 };
+      state.stock = data.stock.decrement ? state.stock - data.stock.decrement : data.stock; state.stockWrites++;
+      return { count: 1 };
     } },
     cart: { findFirst: async () => ({ id: 8 }) },
     cartItem: { deleteMany: async () => { state.cartClears++; } },
@@ -221,4 +223,12 @@ test('a signed success webhook recovers the failed payment and ignores replay; i
     }
     assert.equal(h.state().payment.status, 'success'); assert.equal(h.state().jobs.length, 1); assert.equal(h.state().stockWrites, 1);
   } finally { config.paystack.secretKey = secret; }
+});
+
+test('DEF-0031: a paid order never takes stock below zero, and the payment still completes', async () => {
+  for (const [stock, left] of [[1, 0], [0, 0], [2, 0], [3, 1]]) {
+    const h = harness({ pack: true }); h.state().stock = stock;
+    assert.equal((await h.run()).status, 'success', String(stock));
+    assert.equal(h.state().stock, left); assert.equal(h.state().order.status, 'paid');
+  }
 });

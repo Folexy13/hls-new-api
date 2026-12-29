@@ -1,7 +1,8 @@
+import { randomBytes } from 'crypto';
 import bcrypt from 'bcrypt';
-import { PrismaClient, Role } from '@prisma/client';
+import { Prisma, PrismaClient, Role } from '@prisma/client';
 import { inject, injectable } from 'inversify';
-import { ForbiddenError, NotFoundError } from '../utilities/errors';
+import { ConflictError, ForbiddenError, NotFoundError } from '../utilities/errors';
 import { ensureSystemPrincipal, isSystemPrincipalEmail } from '../utilities/benfek-link.utility';
 
 const SELF_DELETABLE_ROLES: Role[] = ['benfek', 'principal', 'wholesaler'];
@@ -9,6 +10,40 @@ const SELF_DELETABLE_ROLES: Role[] = ['benfek', 'principal', 'wholesaler'];
 @injectable()
 export class AccountService {
   constructor(@inject('PrismaClient') private prisma: PrismaClient) {}
+
+  /**
+   * Voucher rows block deleting a Benfek. Without a redemption they are only the Benfek's own bonus and are removed.
+   * With one, the money trail is kept under a nameless closed account, because a pharmacy may still be owed.
+   */
+  private async releaseVoucherRecords(tx: Prisma.TransactionClient, userId: number) {
+    await tx.$queryRaw`SELECT id FROM User WHERE id = ${userId} FOR UPDATE`;
+    await tx.pharmacyInvitation.deleteMany({ where: { benfekId: userId } });
+
+    if (await tx.voucherRedemption.count({ where: { benfekId: userId } })) {
+      const placeholder = `closed-${userId}@deleted.invalid`;
+      const closed = await tx.user.create({
+        data: {
+          email: placeholder,
+          username: placeholder,
+          password: await bcrypt.hash(randomBytes(32).toString('hex'), 10),
+          firstName: 'Closed',
+          lastName: 'Account',
+          role: 'benfek',
+        },
+        select: { id: true },
+      });
+      const moved = { where: { userId }, data: { userId: closed.id } };
+      await tx.voucherRedemption.updateMany({ where: { benfekId: userId }, data: { benfekId: closed.id } });
+      await tx.voucherLedger.updateMany(moved);
+      await tx.voucherRegistrationClaim.updateMany(moved);
+      await tx.voucherSubmission.updateMany({ where: { userId }, data: { userId: closed.id, handle: null } });
+      return;
+    }
+
+    await tx.voucherLedger.deleteMany({ where: { userId } });
+    await tx.voucherSubmission.deleteMany({ where: { userId } });
+    await tx.voucherRegistrationClaim.deleteMany({ where: { userId } });
+  }
 
   async deleteOwnAccount(userId: number, currentPassword: string) {
     const user = await this.prisma.user.findUnique({
@@ -47,6 +82,11 @@ export class AccountService {
     const isPasswordValid = await bcrypt.compare(currentPassword, user.password);
     if (!isPasswordValid) {
       throw new ForbiddenError('Current password is incorrect');
+    }
+
+    // Pharmacies are paid from these records, so they cannot be removed with the account.
+    if (user.role === 'principal' && (await this.prisma.voucherRedemption.count({ where: { pharmacyUserId: user.id } }))) {
+      throw new ConflictError('Your pharmacy has voucher sales that must be kept. Please contact support to close this account.');
     }
 
     const systemPrincipal = user.role === 'principal'
@@ -95,6 +135,7 @@ export class AccountService {
         if (linkedQuizCodes.length) {
           await tx.quizCode.deleteMany({ where: { usedBy: user.id } });
         }
+        await this.releaseVoucherRecords(tx, user.id);
       }
 
       if (user.role === 'principal' && systemPrincipal) {
