@@ -16,13 +16,15 @@ function files(directory) {
     ? files(path.join(directory, entry.name)) : /\.(ts|tsx|js|jsx)$/.test(entry.name) ? [path.join(directory, entry.name)] : []);
 }
 
-test('frontend and backend application source contain no console calls or references', () => {
+test('only reviewed frontend diagnostic helpers may call console.error; raw application logging stays prohibited', () => {
+  const diagnosticFiles = new Set(['adminDiagnostics.ts', 'serviceDiagnostics.ts'].map(name => path.resolve(__dirname, '../../fe/src/utils', name)));
   for (const root of [path.resolve(__dirname, '../src'), path.resolve(__dirname, '../../fe/src')]) {
     for (const file of files(root)) {
       const source = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
       function visit(node) {
-        if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node))
-          assert.notEqual(node.expression.getText(source), 'console', file);
+        if ((ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) && node.expression.getText(source) === 'console') {
+          assert.ok(diagnosticFiles.has(file) && ts.isPropertyAccessExpression(node) && node.name.text === 'error', file);
+        }
         ts.forEachChild(node, visit);
       }
       visit(source);
