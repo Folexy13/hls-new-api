@@ -9,9 +9,9 @@ export const createNutrientTypeRoutes = (container: Container): Router => {
   const nutrientTypeController = container.get(NutrientTypeController);
   const authGuard = container.get(AuthGuard);
 
-  router.get('/', authenticatedHandler(nutrientTypeController.getNutrientTypes.bind(nutrientTypeController)));
-  router.get('/code/:code', authenticatedHandler(nutrientTypeController.getNutrientTypeByCode.bind(nutrientTypeController)));
-  router.get('/:id', authenticatedHandler(nutrientTypeController.getNutrientTypeById.bind(nutrientTypeController)));
+  router.get('/', authGuard.verify(), authenticatedHandler(nutrientTypeController.getNutrientTypes.bind(nutrientTypeController)));
+  router.get('/code/:code', authGuard.verify(), authenticatedHandler(nutrientTypeController.getNutrientTypeByCode.bind(nutrientTypeController)));
+  router.get('/:id', authGuard.verify(), authenticatedHandler(nutrientTypeController.getNutrientTypeById.bind(nutrientTypeController)));
   router.post('/', authGuard.verify(), authenticatedHandler(nutrientTypeController.createNutrientType.bind(nutrientTypeController)));
   router.put('/:id', authGuard.verify(), authenticatedHandler(nutrientTypeController.updateNutrientType.bind(nutrientTypeController)));
   router.delete('/:id', authGuard.verify(), authenticatedHandler(nutrientTypeController.deleteNutrientType.bind(nutrientTypeController)));

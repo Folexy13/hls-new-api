@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'crypto';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { AppError } from '../utilities/errors';
+import { isExpired, notExpiredWhere } from '../utilities/product-availability.utility';
 import { SYSTEM_PRINCIPAL_EMAIL } from '../utilities/benfek-link.utility';
 import { buildPagination, formatNaira, normalizePage, VoucherService } from './voucher.service';
 import { VoucherNotificationService } from './voucher-notification.service';
@@ -15,6 +16,12 @@ export function isMedicationCategory(category?: string | null): boolean {
     return false;
   }
   return true;
+}
+
+function assertNotExpired(product: { name: string; expiryDate?: Date | null } | null, nextStep = '') {
+  if (product && isExpired(product.expiryDate)) {
+    throw new AppError(`${product.name} has expired and cannot be dispensed.${nextStep}`, 409, 'PRODUCT_EXPIRED');
+  }
 }
 
 function normalizePhoneDigits(phone?: string | null): string {
@@ -450,6 +457,7 @@ export class VoucherRedemptionService {
         userId: linkedPharmacy.id,
         stock: { gt: 0 },
         price: { gt: 0 },
+        AND: [notExpiredWhere()],
         ...(search ? { OR: [{ name: { contains: search } }, { manufacturer: { contains: search } }] } : {}),
       },
       orderBy: { name: 'asc' },
@@ -518,6 +526,7 @@ export class VoucherRedemptionService {
         if (product.userId && product.userId !== linkedPharmacy.id) {
           throw new AppError('This medication does not belong to your linked pharmacy.', 403, 'FORBIDDEN');
         }
+        assertNotExpired(product);
         if (product.stock < quantity) {
           throw new AppError('Insufficient stock at the pharmacy for this medication.', 409, 'OUT_OF_STOCK');
         }
@@ -665,8 +674,20 @@ export class VoucherRedemptionService {
         return { redemption, notify: false };
       }
 
+      const outOfStock = () =>
+        new AppError(
+          `Not enough stock of ${redemption.medicationName} for this redemption. Update your stock if this is wrong; otherwise do not take payment and ask an administrator to refund the voucher.`,
+          409,
+          'OUT_OF_STOCK',
+        );
       let orderId = redemption.orderId;
       if (!orderId) {
+        // The medicine is handed over at this step and may have expired or sold out since the voucher was redeemed
+        if (redemption.supplementId) {
+          const product = await tx.supplement.findUnique({ where: { id: redemption.supplementId } });
+          assertNotExpired(product, ' Do not take payment; ask an administrator to refund the voucher.');
+          if (product && product.stock < redemption.quantity) throw outOfStock();
+        }
         const order = await tx.order.create({
           data: {
             userId: redemption.benfekId,
@@ -711,10 +732,12 @@ export class VoucherRedemptionService {
         }
 
         if (redemption.supplementId) {
-          await tx.supplement.updateMany({
+          const taken = await tx.supplement.updateMany({
             where: { id: redemption.supplementId, stock: { gte: redemption.quantity } },
             data: { stock: { decrement: redemption.quantity } },
           });
+          // Another sale took the last units since the check above; undo the whole confirmation
+          if (!taken.count) throw outOfStock();
         }
       }
 
@@ -1078,6 +1101,7 @@ export class VoucherRedemptionService {
       if (!product || product.userId !== principalId) {
         throw new AppError('Product not found in your pharmacy inventory.', 404, 'NOT_FOUND');
       }
+      assertNotExpired(product);
       if (product.stock < input.quantity) {
         throw new AppError('Insufficient stock for this purchase.', 409, 'OUT_OF_STOCK');
       }

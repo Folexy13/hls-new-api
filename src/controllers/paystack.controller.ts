@@ -24,6 +24,7 @@ import { ResponseUtil } from '../utilities/response.utility';
 import { config } from '../config/config';
  
 import { EmailService } from '../services/email.service';
+import { isExpired } from '../utilities/product-availability.utility';
 
 @injectable()
 export class PaystackController extends BaseController {
@@ -224,6 +225,24 @@ export class PaystackController extends BaseController {
     };
   }
 
+  /** Lists products that cannot be sold, read fresh so a cart or pack filled earlier is caught. */
+  private async findUnsellable(items: Array<{ supplementId: number; quantity: number }>) {
+    const wanted = new Map<number, number>();
+    for (const item of items) {
+      wanted.set(item.supplementId, (wanted.get(item.supplementId) || 0) + Number(item.quantity || 1));
+    }
+    const products = await this.prisma.supplement.findMany({
+      where: { id: { in: [...wanted.keys()] } },
+      select: { id: true, name: true, expiryDate: true, stock: true },
+    });
+    const expired = products.filter((product) => isExpired(product.expiryDate));
+    const short = products.filter((product) => !expired.includes(product) && product.stock < wanted.get(product.id)!);
+    return {
+      expired: expired.map((product) => product.name).join(', '),
+      short: short.map((product) => `${product.name} (${Math.max(0, product.stock)} left, ${wanted.get(product.id)} requested)`).join(', '),
+    };
+  }
+
   private async settlePaystackCharge(paystackData: Record<string, any>, reference: string, verifiedByUserId?: number) {
     const initial = await this.paystackRepository.getPaymentByTransaction(reference);
     if (!initial?.orderId || !initial.userId) {
@@ -286,10 +305,11 @@ export class PaystackController extends BaseController {
       } });
       await tx.order.update({ where: { id: order.id }, data: { status: success ? 'paid' : 'failed' } });
       if (success) {
+        // Packs are supplied from the same stock as the shop
+        for (const item of order.items) {
+          await tx.supplement.update({ where: { id: item.supplementId }, data: { stock: { decrement: item.quantity } } });
+        }
         if (metadata.checkoutType !== 'pack') {
-          for (const item of order.items) {
-            await tx.supplement.update({ where: { id: item.supplementId }, data: { stock: { decrement: item.quantity } } });
-          }
           const cart = await tx.cart.findFirst({ where: { userId: paymentUserId } });
           if (cart) await tx.cartItem.deleteMany({ where: { cartId: cart.id } });
         }
@@ -467,6 +487,14 @@ export class PaystackController extends BaseController {
         return res.status(400).json({ message: 'Cart is empty.' });
       }
 
+      const { expired, short } = await this.findUnsellable(cart.items);
+      if (expired) {
+        return ResponseUtil.error(res, `Expired and no longer for sale: ${expired}. Remove from your cart to continue.`, 409);
+      }
+      if (short) {
+        return ResponseUtil.error(res, `Not enough stock: ${short}. Reduce the quantity or remove from your cart to continue.`, 409);
+      }
+
       const total = await this.cartService.getCartTotal(cart);
       const order = await this.orderRepository.createOrderFromCart(
         userId,
@@ -561,6 +589,14 @@ export class PaystackController extends BaseController {
 
       if (!pack || pack.items.length === 0) {
         return res.status(404).json({ message: 'Dispatched pack not found or has no payable supplements.' });
+      }
+
+      const { expired, short } = await this.findUnsellable(pack.items);
+      if (expired) {
+        return ResponseUtil.error(res, `This pack cannot be paid for because it has expired products: ${expired}. Please contact support for an updated pack.`, 409);
+      }
+      if (short) {
+        return ResponseUtil.error(res, `This pack cannot be paid for because there is not enough stock: ${short}. Please contact support for an updated pack.`, 409);
       }
 
       const total = pack.items.reduce(
@@ -663,6 +699,11 @@ export class PaystackController extends BaseController {
       }
 
       {
+        // Every checkout stores its reference first, so an unknown one never needs a Paystack call.
+        if (!(await this.paystackRepository.getPaymentByTransaction(reference as string))) {
+          return ResponseUtil.error(res, 'Payment not found', 404);
+        }
+
         const result = await PaystackService.verifyTransaction(reference as string);
         const data = await this.processPaystackCharge(result.data, reference as string, req.user.id);
         if (data.status === 'success') {

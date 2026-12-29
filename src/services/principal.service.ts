@@ -123,18 +123,6 @@ export class PrincipalService {
     return userWithoutPassword;
   }
 
-  async getPrincipals(page: number, limit: number) {
-    const skip = Math.max(0, (page - 1) * limit);
-    const take = Math.max(1, Math.min(limit, 100));
-    const [principals, total] = await Promise.all([
-      this.principalRepository.findAllPrincipals(skip, take),
-      this.principalRepository.countPrincipals(),
-    ]);
-
-    const sanitized = principals.map(({ password, ...rest }) => rest);
-    return { principals: sanitized, total };
-  }
-
   async getPrincipalById(id: number) {
     const principal = await this.principalRepository.findPrincipalById(id);
     if (!principal) return null;

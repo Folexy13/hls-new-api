@@ -1,4 +1,5 @@
 import { createHash } from 'crypto';
+import { unavailableReason } from '../utilities/product-availability.utility';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { AppError } from '../utilities/errors';
 import { NotificationWorkflowService } from './notification-workflow.service';
@@ -597,6 +598,11 @@ export class ResearcherAiService {
     );
     if (!packsToDispatch.length) {
       throw new AppError('No non-empty approved packs selected for dispatch.', 400, 'NO_PACKS');
+    }
+    // An approved product can pass its expiry date without any change to its record.
+    for (const item of packsToDispatch.flatMap((pack) => pack.items)) {
+      const problem = unavailableReason(galleryMap.get(item.supplementId), item.quantity);
+      if (problem) throw new AppError(`This pack cannot be dispatched: ${problem}.`, 409, 'PRODUCT_UNAVAILABLE');
     }
 
     const quizCode = await this.prisma.quizCode.findUnique({ where: { code: session.quizCode } });

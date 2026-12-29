@@ -8,6 +8,7 @@ function matches(item, where) {
   if (where.AND && !where.AND.every(part => matches(item, part))) return false;
   if (where.OR && !where.OR.some(part => matches(item, part))) return false;
   if (where.NOT && matches(item, where.NOT)) return false;
+  if ('expiryDate' in where && !(where.expiryDate === null ? !item.expiryDate : item.expiryDate > where.expiryDate.gt)) return false;
   for (const field of ['userId', 'price', 'stock', 'status', 'name']) {
     if (!(field in where)) continue;
     const value = where[field];
@@ -113,4 +114,12 @@ test('hidden-price principal products retain priority and their visibility setti
   h.products.find(item => item.id === 3).user.showPricesToBenfeks = false;
   const result = await h.repository.findBenfekGallery(100, 0, 1);
   assert.equal(result.items[0].id, 3); assert.equal(result.items[0].user.showPricesToBenfeks, false);
+});
+
+test('expired products are left out of the Benfek gallery', async () => {
+  const day = 86400000, base = { userId: 10, price: 1000, stock: 5, status: 'in_stock', createdAt: new Date('2026-01-01'), user: { role: 'principal' } };
+  const h = harness({ items: [{ ...base, id: 1, name: 'No date' }, { ...base, id: 2, name: 'Valid', expiryDate: new Date(Date.now() + day) }, { ...base, id: 3, name: 'Expired', expiryDate: new Date(Date.now() - day) }] });
+  const result = await h.repository.findBenfekGallery(100, 0, 10);
+  assert.deepEqual(result.items.map(item => item.id), [2, 1]);
+  assert.equal(result.total, 2);
 });

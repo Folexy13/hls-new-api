@@ -30,8 +30,21 @@ export class PrincipalController extends BaseController {
     return true;
   }
 
+  /** A principal's record holds bank and licence details, so only its owner may use it. */
+  private ensureOwnRecord(req: AuthenticatedRequest, res: Response): number | null {
+    if (!this.ensurePrincipalRole(req, res)) return null;
+    if (String(req.params.id) !== String(req.user.id)) {
+      ResponseUtil.error(res, 'You can only access your own principal account', 403);
+      return null;
+    }
+    return Number(req.user.id);
+  }
+
   async createPrincipal(req: AuthenticatedRequest, res: Response) {
     try {
+      if (req.user.role !== 'admin') {
+        return ResponseUtil.error(res, 'Only admins can create principal accounts', 403);
+      }
       const data = CreatePrincipalUserSchema.parse(req.body);
       const principal = await this.principalService.createPrincipal(data);
       return ResponseUtil.success(res, principal, 'Principal created successfully', 201);
@@ -104,15 +117,14 @@ export class PrincipalController extends BaseController {
   async getPrincipals(req: AuthenticatedRequest, res: Response) {
     try {
       if (!this.ensurePrincipalRole(req, res)) return;
-      const page = parseInt(req.query.page as string) || 1;
-      const limit = parseInt(req.query.limit as string) || 10;
-      const { principals, total } = await this.principalService.getPrincipals(page, limit);
+      const principal = await this.principalService.getPrincipalById(req.user.id);
+      const principals = principal ? [principal] : [];
       return ResponseUtil.success(
         res,
         { principals },
         'Principals retrieved successfully',
         200,
-        { pagination: PaginationUtil.getPaginationMetadata(total, page, limit) }
+        { pagination: PaginationUtil.getPaginationMetadata(principals.length, 1, 10) }
       );
     } catch (error) {
       return ResponseUtil.error(res, (error as Error).message);
@@ -227,8 +239,8 @@ export class PrincipalController extends BaseController {
 
   async getPrincipalById(req: AuthenticatedRequest, res: Response) {
     try {
-      if (!this.ensurePrincipalRole(req, res)) return;
-      const id = parseInt(req.params.id as any);
+      const id = this.ensureOwnRecord(req, res);
+      if (id === null) return;
       const principal = await this.principalService.getPrincipalById(id);
       if (!principal) {
         return ResponseUtil.error(res, 'Principal not found', 404);
@@ -241,8 +253,8 @@ export class PrincipalController extends BaseController {
 
   async updatePrincipal(req: AuthenticatedRequest, res: Response) {
     try {
-      if (!this.ensurePrincipalRole(req, res)) return;
-      const id = parseInt(req.params.id as any);
+      const id = this.ensureOwnRecord(req, res);
+      if (id === null) return;
       const data = UpdatePrincipalUserSchema.parse(req.body);
       const principal = await this.principalService.updatePrincipal(id, data);
       return ResponseUtil.success(res, principal, 'Principal updated successfully');
@@ -260,8 +272,8 @@ export class PrincipalController extends BaseController {
 
   async deletePrincipal(req: AuthenticatedRequest, res: Response) {
     try {
-      if (!this.ensurePrincipalRole(req, res)) return;
-      const id = parseInt(req.params.id as any);
+      const id = this.ensureOwnRecord(req, res);
+      if (id === null) return;
       const principal = await this.principalService.deletePrincipal(id);
       return ResponseUtil.success(res, principal, 'Principal deleted successfully');
     } catch (error) {

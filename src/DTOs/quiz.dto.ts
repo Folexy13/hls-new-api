@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { benfekAgeField, benfekHeightField, benfekNameField, benfekPhoneField, benfekWeightField } from './benfek-details.dto';
 
 const optionalMultiValueField = z
   .union([z.array(z.string()), z.string(), z.undefined()])
@@ -22,13 +23,13 @@ const optionalMultiValueField = z
 
 export const CreateQuizCodeSchema = z.object({
   notificationRemindersEnabled: z.boolean().optional().default(false),
-  benfekName: z.string().min(1, 'Benfek name is required'),
+  benfekName: benfekNameField,
   benfekEmail: z.string().email('Invalid email format'),
-  benfekPhone: z.string().min(1, 'Benfek phone is required'),
-  benfekAge: z.string().min(1, 'Benfek age is required'),
+  benfekPhone: benfekPhoneField,
+  benfekAge: benfekAgeField,
   benfekGender: z.string().min(1, 'Benfek gender is required'),
-  benfekWeight: z.string().min(1, 'Benfek weight is required'),
-  benfekHeight: z.string().min(1, 'Benfek height is required'),
+  benfekWeight: benfekWeightField,
+  benfekHeight: benfekHeightField,
   allergies: optionalMultiValueField,
   scares: optionalMultiValueField,
   familyCondition: optionalMultiValueField,

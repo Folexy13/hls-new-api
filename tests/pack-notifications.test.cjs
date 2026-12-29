@@ -15,6 +15,7 @@ function harness() {
     benfekEmail: 'test@example.com', creator: { firstName: 'Test', lastName: 'Principal', email: 'principal@example.com' } };
   const db = {
     quizCode: { findUnique: async () => code },
+    supplement: { findMany: async ({ where }) => where.id.in.map(id => ({ id, name: 'Test product', price: 1000, stock: 10, status: 'in_stock', expiryDate: null })) },
     user: { findMany: async () => [], findUnique: async () => ({ role: 'benfek', phone: '2349000000002' }) },
     researcherPack: {
       findUnique: async () => pack,

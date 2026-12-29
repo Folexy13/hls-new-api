@@ -6,9 +6,10 @@ export class NutrientTypeRepository {
   constructor(@inject('PrismaClient') private prisma: PrismaClient) {}
 
 
-  async findAll(skip = 0, take = 10): Promise<{ items: any[]; total: number }> {
+  async findAll(skip = 0, take = 10, userId?: number): Promise<{ items: any[]; total: number }> {
     const [items, total] = await Promise.all([
       this.prisma.nutrientType.findMany({
+        where: { userId },
         skip,
         take,
         orderBy: { createdAt: 'desc' },
@@ -19,7 +20,7 @@ export class NutrientTypeRepository {
           user: { select: { id: true, email: true } },
         },
       }),
-      this.prisma.nutrientType.count(),
+      this.prisma.nutrientType.count({ where: { userId } }),
     ]);
     return { items, total };
   }

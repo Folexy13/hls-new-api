@@ -7,11 +7,11 @@ const OptionalRatingSchema = z.preprocess((value) => {
 }, z.number().min(0, 'Rating cannot be negative').max(100, 'Rating cannot exceed 100').nullable()).optional();
 
 export const CreateSupplementSchema = z.object({
-  name: z.string().min(3, 'Name must be at least 3 characters'),
-  description: z.string().min(10, 'Description must be at least 10 characters'),
+  name: z.string().trim().min(3, 'Name must be at least 3 characters'),
+  description: z.string().trim().min(10, 'Description must be at least 10 characters'),
   rating: OptionalRatingSchema,
   price: z.number().positive('Price must be positive'),
-  stock: z.number().nonnegative('Stock cannot be negative'),
+  stock: z.number().int('Stock must be a whole number').nonnegative('Stock cannot be negative'),
   imageUrl: z.string().optional().nullable(),
   sourceImageSupplementId: z.number().int().positive().optional().nullable(),
   category: z.string().optional().nullable(),
@@ -38,10 +38,10 @@ export const CreateSupplementSchema = z.object({
 export const UpdateSupplementSchema = CreateSupplementSchema.partial();
 
 export const WholesalerUpdateSupplementSchema = UpdateSupplementSchema.extend({
-  name: z.string().min(1, 'Name is required').optional(),
-  description: z.string().min(1, 'Description is required').optional(),
+  name: z.string().trim().min(1, 'Name is required').optional(),
+  description: z.string().trim().min(1, 'Description is required').optional(),
   price: z.coerce.number().positive('Price must be positive').optional(),
-  stock: z.coerce.number().nonnegative('Stock cannot be negative').optional(),
+  stock: z.coerce.number().int('Stock must be a whole number').nonnegative('Stock cannot be negative').optional(),
 });
 
 export const WholesalerPriceSchema = z.object({

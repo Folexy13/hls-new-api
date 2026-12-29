@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+const STRONG_PASSWORD = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[!@#$%^&*(),.?":{}|<>])/;
+
 const optionalTrimmedString = (message: string) =>
   z.string().transform(val => val.trim()).refine(val => val.length >= 2, message).optional();
 
@@ -10,7 +12,7 @@ export const RegisterUserSchema = z.object({
     .transform(val => val.trim())
     .refine(val => val.length >= 8, 'Password must be at least 8 characters')
     .refine(
-      val => /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[!@#$%^&*(),.?":{}|<>])/.test(val),
+      val => STRONG_PASSWORD.test(val),
       'Password must contain at least one uppercase letter, one lowercase letter, one number, and one special character'
     ),
   firstName: optionalTrimmedString('First name must be at least 2 characters'),
@@ -56,6 +58,16 @@ export const RefreshTokenSchema = z.object({
   refreshToken: z.string().min(1, 'Refresh token is required')
 });
 
+// The password is not trimmed here: what is saved must be exactly what the user will type at sign-in.
+export const ResetPasswordSchema = z.object({
+  token: z.string({ required_error: 'Token is required' }).min(1, 'Token is required'),
+  newPassword: z
+    .string()
+    .min(8, 'Password must be at least 8 characters')
+    .regex(STRONG_PASSWORD, 'Password must contain at least one uppercase letter, one lowercase letter, one number, and one special character')
+    .optional()
+});
+
 export const DeleteAccountSchema = z.object({
   currentPassword: z.string().min(1, 'Current password is required'),
   confirmation: z
@@ -72,7 +84,7 @@ export const RegisterBenfekSchema = z.object({
     .transform(val => val.trim())
     .refine(val => val.length >= 8, 'Password must be at least 8 characters')
     .refine(
-      val => /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[!@#$%^&*(),.?":{}|<>])/.test(val),
+      val => STRONG_PASSWORD.test(val),
       'Password must contain at least one uppercase letter, one lowercase letter, one number, and one special character'
     ),
   confirmPassword: z.string().min(1, 'Confirm password is required')
@@ -92,7 +104,7 @@ export const RegisterUnreferredBenfekSchema = z.object({
     .transform(val => val.trim())
     .refine(val => val.length >= 8, 'Password must be at least 8 characters')
     .refine(
-      val => /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[!@#$%^&*(),.?":{}|<>])/.test(val),
+      val => STRONG_PASSWORD.test(val),
       'Password must contain at least one uppercase letter, one lowercase letter, one number, and one special character'
     ),
   confirmPassword: z.string().min(1, 'Confirm password is required')

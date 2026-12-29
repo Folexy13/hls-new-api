@@ -1,6 +1,7 @@
 import { createHash } from 'crypto';
 import axios from 'axios';
 import { logWarning } from '../utilities/safe-logger.utility';
+import { identifyIngredients, IngredientIdentity } from './clinical-ingredient-identity';
 
 export type PackTierId = 'economic' | 'doctors_choice' | 'premium_offer';
 
@@ -434,7 +435,8 @@ export function evaluateClinicalSafety(
   }
 
   const evaluatedPacks = packs.map((pack) => {
-    const ingredientAccumulator = new Map<string, { total: number; unit: string; count: number; referenceId?: string }>();
+    const ingredientAccumulator = new Map<string, { total: number; unit: string; referenceId?: string }>();
+    const ingredientItems = new Map<string, { identity: IngredientIdentity; names: string[] }>();
     const normalizedItems = pack.items.map((item) => {
       const product = galleryMap.get(item.supplementId);
       const unitPriceKobo = product ? Math.round(product.price * 100) : item.unitPriceKobo;
@@ -561,7 +563,14 @@ export function evaluateClinicalSafety(
         });
       }
 
-      // Accumulate active ingredients for duplicate & UL checks
+      // Duplicate check: also covers products without a verified label, by name and brand
+      for (const identity of identifyIngredients({ name: product?.name || item.name, description: product?.description, clinicalProfile: profile })) {
+        const entry = ingredientItems.get(identity.key);
+        if (entry) entry.names.push(item.name);
+        else ingredientItems.set(identity.key, { identity, names: [item.name] });
+      }
+
+      // Accumulate active ingredients for UL checks
       const dailyMultiplier = parseDailyMultiplier(item.doseFrequency);
       for (const ing of profile?.activeIngredients || []) {
         const key = `${ing.name.trim().toLowerCase()}|${ing.unit.trim().toLowerCase()}`;
@@ -569,9 +578,8 @@ export function evaluateClinicalSafety(
         const dailyAmount = Number(ing.amount || 0) * dailyMultiplier;
         if (existing) {
           existing.total += dailyAmount;
-          existing.count += 1;
         } else {
-          ingredientAccumulator.set(key, { total: dailyAmount, unit: ing.unit, count: 1 });
+          ingredientAccumulator.set(key, { total: dailyAmount, unit: ing.unit });
         }
       }
 
@@ -595,15 +603,6 @@ export function evaluateClinicalSafety(
         upperLimit: ulSpec?.ulAmount ?? null,
         exceedsUl,
       });
-      if (acc.count > 1) {
-        safetyFlags.push({
-          severity: 'moderate',
-          code: 'DUPLICATE_INGREDIENT',
-          packId: pack.packId,
-          message: `${pack.packName} contains duplicate active ingredient "${ulSpec?.canonicalName || rawName}" across ${acc.count} items.`,
-          referenceId: ulSpec?.referenceId,
-        });
-      }
       if (exceedsUl && ulSpec) {
         safetyFlags.push({
           severity: 'high',
@@ -615,6 +614,18 @@ export function evaluateClinicalSafety(
       }
     }
 
+    for (const { identity, names } of ingredientItems.values()) {
+      if (names.length < 2) continue;
+      const isMedicine = identity.kind === 'medicine';
+      safetyFlags.push({
+        severity: isMedicine ? 'high' : 'moderate',
+        code: 'DUPLICATE_INGREDIENT',
+        packId: pack.packId,
+        message: `${pack.packName} contains duplicate active ingredient "${identity.label}" across ${names.length} items (${names.join(', ')}).${isMedicine ? ' Taking them together risks an overdose: keep only one.' : ''}`,
+        referenceId: ADULT_UPPER_LIMITS.find((rule) => rule.match.test(identity.label))?.referenceId,
+      });
+    }
+
     const budgetEval = evaluatePackBudget({ ...pack, items: normalizedItems });
     if (!budgetEval.withinBudget && !pack.budgetOverrideReason?.trim()) {
       safetyFlags.push({
@@ -622,6 +633,16 @@ export function evaluateClinicalSafety(
         code: 'OVER_BUDGET',
         packId: pack.packId,
         message: `${pack.packName} total exceeds the tier ceiling; adjust items/quantities or record a clinical override reason.`,
+      });
+    }
+
+    if (budgetEval.budgetStatus === 'below_budget') {
+      const naira = (kobo: number) => `₦${Math.round(kobo / 100).toLocaleString('en-NG')}`;
+      safetyFlags.push({
+        severity: 'info',
+        code: 'BELOW_BUDGET',
+        packId: pack.packId,
+        message: `${pack.packName} total (${naira(budgetEval.computedTotalKobo)}) is ${naira(pack.budgetMinKobo! - budgetEval.computedTotalKobo)} below its ${naira(pack.budgetMinKobo!)} minimum. No equally relevant in-stock product closed the gap, or the pack was edited; add or change an item only if clinically useful.`,
       });
     }
 
@@ -720,21 +741,71 @@ function buildDeterministicDraftPacks(
   const eligible = gallery
     .filter((item) => item.stock > 0 && item.price > 0 && item.status.toLowerCase() !== 'inactive')
     .filter((item) => !item.expiryDate || new Date(item.expiryDate).getTime() > Date.now())
-    .map((product) => ({ product, ...scoreProductForBenfek(product, input) }))
+    .map((product) => ({
+      product,
+      priceKobo: Math.round(product.price * 100),
+      ingredientKeys: identifyIngredients(product).map((identity) => identity.key),
+      ...scoreProductForBenfek(product, input),
+    }))
     .filter((entry) => entry.score >= 0)
     .sort((a, b) => b.score - a.score || a.product.price - b.product.price);
 
+  type Candidate = (typeof eligible)[number];
+  const totalKobo = (entries: Candidate[]) => entries.reduce((sum, entry) => sum + entry.priceKobo, 0);
+
+  /**
+   * Equal scores are picked cheapest first, which can leave a pack below its range. Swap in dearer products
+   * that are at least as relevant; if that cannot reach the minimum, keep the original picks.
+   */
+  const raiseToMinimum = (picks: Candidate[], minKobo: number, maxKobo: number): Candidate[] => {
+    let current = picks;
+    while (totalKobo(current) < minKobo) {
+      let best: Candidate[] | null = null;
+      for (let index = 0; index < current.length; index++) {
+        const others = current.filter((_, i) => i !== index);
+        const usedKeys = new Set(others.flatMap((entry) => entry.ingredientKeys));
+        for (const candidate of eligible) {
+          if (candidate.score < current[index].score || candidate.priceKobo <= current[index].priceKobo) continue;
+          if (current.includes(candidate) || candidate.ingredientKeys.some((key) => usedKeys.has(key))) continue;
+          const next = current.map((entry, i) => (i === index ? candidate : entry));
+          const nextTotal = totalKobo(next);
+          if (nextTotal > maxKobo) continue;
+          const bestTotal = best ? totalKobo(best) : 0;
+          // Prefer the smallest total that reaches the minimum, otherwise the largest step towards it
+          const better = bestTotal >= minKobo ? nextTotal >= minKobo && nextTotal < bestTotal : nextTotal > bestTotal;
+          if (better) best = next;
+        }
+      }
+      if (!best) return picks;
+      current = best;
+    }
+    return current;
+  };
+
   const buildTier = (packId: PackTierId, packName: string, targetCount: number): DraftPackProposal => {
     const tierBudget = budgets[packId];
-    const picked: DraftPackItem[] = [];
+    let chosen: Candidate[] = [];
+    const pickedIngredients = new Set<string>();
     let runningKobo = 0;
 
     for (const candidate of eligible) {
-      if (picked.length >= targetCount) break;
-      const unitKobo = Math.round(candidate.product.price * 100);
-      if (tierBudget.maxKobo !== null && runningKobo + unitKobo > tierBudget.maxKobo && picked.length > 0) {
+      if (chosen.length >= targetCount) break;
+      const unitKobo = candidate.priceKobo;
+      if (tierBudget.maxKobo !== null && runningKobo + unitKobo > tierBudget.maxKobo && chosen.length > 0) {
         continue;
       }
+      // Never put the same active ingredient in a pack twice, whatever brand it is sold under
+      const { ingredientKeys } = candidate;
+      if (ingredientKeys.some((key) => pickedIngredients.has(key))) continue;
+      ingredientKeys.forEach((key) => pickedIngredients.add(key));
+      chosen.push(candidate);
+      runningKobo += unitKobo;
+    }
+    if (tierBudget.minKobo !== null && tierBudget.maxKobo !== null) {
+      chosen = raiseToMinimum(chosen, tierBudget.minKobo, tierBudget.maxKobo);
+    }
+
+    const picked: DraftPackItem[] = chosen.map((candidate) => {
       const profile = candidate.product.clinicalProfile;
       const ingredients = profile?.activeIngredients || [];
       const doseAmount = profile?.servingSize || `1 ${profile?.dosageForm || candidate.product.dosageForm || 'unit'}`;
@@ -742,12 +813,12 @@ function buildDeterministicDraftPacks(
         ? `Aligned with reported profile priorities (${candidate.matchedGoals.slice(0, 2).join(', ')}).`
         : `Selected as supportive foundational wellness option within ${packName} budget tier.`;
 
-      picked.push({
+      return {
         supplementId: candidate.product.id,
         name: candidate.product.name,
         quantity: 1,
-        unitPriceKobo: unitKobo,
-        lineTotalKobo: unitKobo,
+        unitPriceKobo: candidate.priceKobo,
+        lineTotalKobo: candidate.priceKobo,
         dosageForm: profile?.dosageForm || candidate.product.dosageForm || null,
         verifiedStatus: profile?.verifiedStatus || 'unverified',
         doseAmount,
@@ -757,9 +828,8 @@ function buildDeterministicDraftPacks(
         dosingNotes: profile?.warnings?.[0] || 'Confirm exact label serving size during pharmacist review.',
         rationale: matchedSummary,
         evidenceRefs: referencesForProduct(candidate.product.name, ingredients),
-      });
-      runningKobo += unitKobo;
-    }
+      };
+    });
 
     const budgetEval = evaluatePackBudget({
       packId,

@@ -451,3 +451,48 @@ test('multi-provider AI uses Gemini when GEMINI_API_KEY is set, fails over to Op
     }
   }
 });
+
+const unverified = (id, name, extra = {}) => ({
+  id, name, description: '', price: 1000 + id, stock: 10, category: null, manufacturer: null, strength: null,
+  dosageForm: 'Tablet', expiryDate: null, status: 'in_stock', tags: null, clinicalProfile: null, ...extra,
+});
+const adult = {
+  age: 34, gender: 'female', weight: '64', height: '165', allergies: [], currentConditions: [], familyConditions: [], scares: [],
+  medications: [], lifestyleHabits: [], lifestyleDesires: [], lifestylePriority: null, preferredDrugForm: null, budgetMinNaira: 5000, budgetMaxNaira: 50000,
+};
+const packOf = (products) => ({
+  packId: 'premium_offer', packName: 'Premium Offer', rationale: 'r', budgetMinKobo: null, budgetMaxKobo: null, nutrientTotals: [],
+  items: products.map((p) => ({ supplementId: p.id, name: p.name, quantity: 1, unitPriceKobo: 100, doseFrequency: 'Once daily' })),
+});
+const duplicatesIn = (products) =>
+  evaluateClinicalSafety(adult, [packOf(products)], new Map(products.map((p) => [p.id, p]))).safetyFlags.filter((f) => f.code === 'DUPLICATE_INGREDIENT');
+
+test('DEF-0003: the same medicine under different names is flagged even without a verified label', () => {
+  const [flag, ...rest] = duplicatesIn([unverified(1, 'Paracetamol'), unverified(2, 'Panadol Extra'), unverified(3, 'PARACETAMOL 500mg')]);
+  assert.equal(rest.length, 0);
+  assert.equal(flag.severity, 'high');
+  assert.equal(flag.packId, 'premium_offer');
+  assert.match(flag.message, /"Paracetamol" across 3 items \(Paracetamol, Panadol Extra, PARACETAMOL 500mg\)/);
+
+  assert.equal(duplicatesIn([unverified(1, 'Emzor 500', { description: 'Paracetamol tablets for pain.' }), unverified(2, 'Tylenol')]).length, 1);
+  assert.equal(duplicatesIn([unverified(1, 'Vitamin C 1000mg'), unverified(2, 'Ascorbic Acid')])[0].severity, 'moderate');
+  assert.equal(duplicatesIn([unverified(1, 'Wellman 30 tablets'), unverified(2, 'Wellman')]).length, 1);
+});
+
+test('DEF-0003: different ingredients and warnings in a description are not flagged', () => {
+  assert.deepEqual(duplicatesIn([
+    unverified(1, 'Paracetamol'), unverified(2, 'Ibuprofen'), unverified(3, 'Vitamin C'), unverified(4, 'Vitamin D3'), unverified(5, 'Multivitamin and Minerals'), unverified(6, 'Vitamin A'),
+    unverified(7, 'Herbal Tonic', { description: 'Do not take with paracetamol.' }),
+  ]), []);
+});
+
+test('DEF-0003: generated drafts never repeat an active ingredient in a pack', async () => {
+  const gallery = [unverified(1, 'Paracetamol'), unverified(2, 'Panadol'), unverified(3, 'Paracetamol'), unverified(4, 'Vitamin C'), unverified(5, 'Zinc'), unverified(6, 'Omega-3'), unverified(7, 'Ascorbic Acid')];
+  const draft = await generateClinicalDrafts(adult, gallery, 'deterministic');
+  for (const pack of draft.packs) {
+    assert.ok(pack.items.filter((i) => /paracetamol|panadol/i.test(i.name)).length <= 1, pack.packId);
+    assert.ok(pack.items.filter((i) => /vitamin c|ascorbic/i.test(i.name)).length <= 1, pack.packId);
+  }
+  assert.deepEqual(draft.packs.map((p) => p.items.length), [2, 3, 4]);
+  assert.ok(!draft.safetyFlags.some((f) => f.code === 'DUPLICATE_INGREDIENT'));
+});

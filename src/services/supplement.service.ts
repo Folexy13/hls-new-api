@@ -2,6 +2,7 @@ import { injectable, inject } from 'inversify';
 import { CreateSupplementDTO, UpdateSupplementDTO, WholesalerPriceDTO } from '../DTOs/supplement.dto';
 import { Prisma, type Supplement } from '@prisma/client';
 import { AppError } from '../utilities/errors';
+import { assertFutureExpiry } from '../utilities/product-availability.utility';
 import { SupplementRepository } from '../repositories/supplement.repository';
 
 @injectable()
@@ -23,10 +24,10 @@ export class SupplementService {  constructor(@inject(SupplementRepository) priv
     limit: number = 20,
     userId?: number,
     userRole?: string,
-    pricedOnly?: boolean,
+    forSale?: boolean,
   ): Promise<{ supplements: Supplement[]; total: number }> {
     const skip = (page - 1) * limit;
-    const result = await this.supplementRepository.findAll(skip, limit, userId, userRole, pricedOnly);
+    const result = await this.supplementRepository.findAll(skip, limit, userId, userRole, forSale);
     return { supplements: result.items, total: result.total };
   }
 
@@ -95,6 +96,7 @@ export class SupplementService {  constructor(@inject(SupplementRepository) priv
   }
 
   async create(userId: number, data: CreateSupplementDTO): Promise<Supplement> {
+    assertFutureExpiry(data.expiryDate);
     const reusedImageUrl = await this.resolveReusableImage(data.sourceImageSupplementId);
     return this.supplementRepository.create({
       name: data.name,
@@ -204,6 +206,8 @@ export class SupplementService {  constructor(@inject(SupplementRepository) priv
     if (supplement.userId !== userId) {
       throw new AppError('Unauthorized', 403);
     }
+
+    assertFutureExpiry(data.expiryDate, supplement.expiryDate);
 
     return this.supplementRepository.update(id, {
       name: data.name,

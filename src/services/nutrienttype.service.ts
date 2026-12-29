@@ -8,9 +8,9 @@ export class NutrientTypeService {
     @inject(NutrientTypeRepository) private nutrientTypeRepository: NutrientTypeRepository
   ) {}
 
-  async findAll(page: number = 1, limit: number = 10) {
+  async findAll(page: number = 1, limit: number = 10, userId?: number) {
     const skip = (page - 1) * limit;
-    const result = await this.nutrientTypeRepository.findAll(skip, limit);
+    const result = await this.nutrientTypeRepository.findAll(skip, limit, userId);
     return { nutrientTypes: result.items, total: result.total };
   }
 

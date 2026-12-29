@@ -3,8 +3,10 @@ import { Response, Request, NextFunction } from 'express';
 import { ZodError } from 'zod';
 import { AuthenticatedRequest } from '../types/auth.types';
 import { AppError } from './errors';
+import { serviceDiagnostic, ServiceDiagnostic } from './service-diagnostics.utility';
 
 export interface ApiResponse<T> {
+  diagnostic?: ServiceDiagnostic;
   success: boolean;
   message: string;
   data?: T;
@@ -80,6 +82,8 @@ export class ResponseUtil {
         ...(safeDetails ? { details: safeDetails } : {})
       }
     };
+
+    if (statusCode >= 500) errorResponse.diagnostic = serviceDiagnostic(error || message);
 
     return res.status(statusCode).json(errorResponse);
   }

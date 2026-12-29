@@ -160,7 +160,10 @@ function createHarness() {
     },
     supplement: {
       findUnique: async ({ where }) => state.supplements.find((s) => s.id === where.id) || null,
-      findMany: async ({ where }) => state.supplements.filter((s) => (!where?.userId || s.userId === where.userId)),
+      findMany: async ({ where }) => state.supplements.filter((s) => {
+        const inDate = (where?.AND || []).every(({ OR }) => OR.some(({ expiryDate }) => (expiryDate === null ? !s.expiryDate : s.expiryDate > expiryDate.gt)));
+        return inDate && (!where?.userId || s.userId === where.userId);
+      }),
       update: async ({ where, data }) => {
         const item = state.supplements.find((s) => s.id === where.id);
         if (data.stock?.decrement) item.stock -= data.stock.decrement;
@@ -392,6 +395,58 @@ test('pharmacy linking unlocks medication-only redemption, remaining payment con
   });
   const purchases = await redemptionService.listPrincipalPurchases(3);
   assert.equal(purchases.items.length, 2);
+});
+
+test('expired medicine cannot be redeemed, handed over or sold, and a waiting voucher can still be refunded', async () => {
+  const { state, voucherService, redemptionService } = createHarness();
+  await voucherService.issueRegistrationReward(2);
+  const invite = await redemptionService.createPharmacyInvitation(2, { pharmacyName: 'Green Cross Pharmacy', pharmacyUserId: 3 });
+  await redemptionService.acceptPharmacyInvitation(3, { invitationId: invite.id });
+  const drug = state.supplements.find((s) => s.id === 10);
+  const refused = { statusCode: 409, message: /Amoxicillin 500mg has expired/ };
+  const sale = { supplementId: 10, quantity: 1, paymentMethod: 'cash' };
+
+  // In date: listed and redeemable, then it expires before the remaining payment is confirmed
+  drug.expiryDate = new Date(Date.now() + 86400000);
+  assert.deepEqual((await redemptionService.redeemableMedications(2, 'amox')).items.map((i) => i.id), [10]);
+  const waiting = await redemptionService.redeem(2, { supplementId: 10, quantity: 1, voucherAmountKobo: 100000 }, 'exp-1');
+  drug.expiryDate = new Date(Date.now() - 1000);
+
+  assert.deepEqual((await redemptionService.redeemableMedications(2, 'amox')).items, []);
+  await assert.rejects(redemptionService.redeem(2, { supplementId: 10, quantity: 1, voucherAmountKobo: 100000 }, 'exp-2'), refused);
+  await assert.rejects(redemptionService.recordPrincipalPurchase(3, sale), refused);
+  await assert.rejects(redemptionService.confirmRemainingPayment(3, 'principal', waiting.id, { paymentMethod: 'cash' }), { statusCode: 409, message: /refund the voucher/ });
+  assert.deepEqual([state.orders.length, state.payments.length, state.redemptions.length, drug.stock], [0, 0, 1, 12]);
+
+  // Repeating the original request still returns the same redemption, and the money can be given back
+  assert.equal((await redemptionService.redeem(2, { supplementId: 10, quantity: 1, voucherAmountKobo: 100000 }, 'exp-1')).id, waiting.id);
+  await redemptionService.refundRedemption(1, waiting.id, 'Medicine expired');
+  assert.equal((await voucherService.summary(2)).approvedKobo, 200000);
+
+  // No expiry date recorded: still sold as before
+  drug.expiryDate = null;
+  await redemptionService.recordPrincipalPurchase(3, sale);
+  assert.equal(state.orders.length, 1);
+});
+
+test('remaining payment is refused when stock has run out, and works after restocking', async () => {
+  const { state, voucherService, redemptionService } = createHarness();
+  await voucherService.issueRegistrationReward(2);
+  const invite = await redemptionService.createPharmacyInvitation(2, { pharmacyName: 'Green Cross Pharmacy', pharmacyUserId: 3 });
+  await redemptionService.acceptPharmacyInvitation(3, { invitationId: invite.id });
+  const drug = state.supplements.find((s) => s.id === 10);
+  const waiting = await redemptionService.redeem(2, { supplementId: 10, quantity: 2, voucherAmountKobo: 100000 }, 'stock-1');
+  const confirm = () => redemptionService.confirmRemainingPayment(3, 'principal', waiting.id, { paymentMethod: 'cash' });
+
+  drug.stock = 1;
+  await assert.rejects(confirm(), { statusCode: 409, message: /Not enough stock of Amoxicillin 500mg/ });
+  assert.deepEqual([state.orders.length, state.payments.length, drug.stock, state.redemptions[0].status], [0, 0, 1, 'pending_payment']);
+
+  drug.stock = 2;
+  assert.equal((await confirm()).status, 'completed');
+  assert.equal(drug.stock, 0);
+  assert.equal((await confirm()).status, 'completed'); // repeating it does not take stock again
+  assert.equal(drug.stock, 0);
 });
 
 test('unsettled redemption refund restores Benfek approved balance in immutable ledger', async () => {

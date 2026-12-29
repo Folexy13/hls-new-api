@@ -1,5 +1,6 @@
 import { PrismaClient, Prisma } from '@prisma/client';
 import { injectable, inject } from 'inversify';
+import { notExpiredWhere } from '../utilities/product-availability.utility';
 
 type SupplementWithUser = Prisma.SupplementGetPayload<{
   include: {
@@ -101,6 +102,7 @@ export class SupplementRepository {
       price: { gt: 0 },
       stock: { gt: 0 },
       NOT: { status: 'inactive' },
+      AND: [notExpiredWhere()],
       ...(query ? { name: { contains: query } } : {}),
     };
 
@@ -158,12 +160,12 @@ export class SupplementRepository {
     take?: number,
     userId?: number,
     userRole?: string,
-    pricedOnly?: boolean,
+    forSale?: boolean,
   ): Promise<{ items: SupplementWithUser[]; total: number }> {
     const where: Prisma.SupplementWhereInput = {
       ...(userId ? { userId } : {}),
       ...(userRole ? { user: { is: { role: userRole as any } } } : {}),
-      ...(pricedOnly ? { price: { gt: 0 } } : {}),
+      ...(forSale ? { price: { gt: 0 }, ...notExpiredWhere() } : {}),
     };
     
     const [supplements, total] = await Promise.all([
@@ -328,7 +330,8 @@ export class SupplementRepository {
       where: {
         AND: [
           { name: { contains: name } },
-          { category: { contains: brand } }
+          { category: { contains: brand } },
+          notExpiredWhere()
         ]
       },
       include: {
@@ -396,9 +399,7 @@ export class SupplementRepository {
         { description: { contains: query } }
       ]
     };
-    if (brand) {
-      where.AND = [{ category: { contains: brand } }];
-    }
+    where.AND = [notExpiredWhere(), ...(brand ? [{ category: { contains: brand } }] : [])];
     return this.prisma.supplement.findMany({
       where,
       include: {
