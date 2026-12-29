@@ -1,4 +1,4 @@
-import { logError } from '../utilities/safe-logger.utility';
+import { logError, logWarning } from '../utilities/safe-logger.utility';
 import { inject, injectable } from 'inversify';
 import { Response } from 'express';
 import { Prisma, PrismaClient } from '@prisma/client';
@@ -307,7 +307,12 @@ export class PaystackController extends BaseController {
       if (success) {
         // Packs are supplied from the same stock as the shop
         for (const item of order.items) {
-          await tx.supplement.update({ where: { id: item.supplementId }, data: { stock: { decrement: item.quantity } } });
+          const taken = await tx.supplement.updateMany({ where: { id: item.supplementId, stock: { gte: item.quantity } }, data: { stock: { decrement: item.quantity } } });
+          if (!taken.count) {
+            // The customer has already paid, so keep the order; stock stops at zero and the shortage is logged.
+            await tx.supplement.updateMany({ where: { id: item.supplementId, stock: { gt: 0 } }, data: { stock: 0 } });
+            logWarning('Paid order is short of stock', { orderId: order.id, supplementId: item.supplementId, quantity: item.quantity });
+          }
         }
         if (metadata.checkoutType !== 'pack') {
           const cart = await tx.cart.findFirst({ where: { userId: paymentUserId } });

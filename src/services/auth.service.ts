@@ -5,7 +5,7 @@ import jwt from "jsonwebtoken";
 import { PrismaClient } from "@prisma/client";
 import { LoginUserDTO, RegisterUserDTO, RegisterBenfekDTO, RegisterUnreferredBenfekDTO } from "../DTOs/auth.dto";
 import AuthRepositoryImpl from "../repositories/auth.repo";
-import { ConflictError, UnauthorizedError, NotFoundError, ForbiddenError } from "../utilities/errors";
+import { ConflictError, UnauthorizedError, ForbiddenError } from "../utilities/errors";
 import { config } from "../config/config";
 import { NotificationService } from "../services/notification.service";
 import { EmailService } from "./email.service";
@@ -177,10 +177,9 @@ export class AuthService {
   async forgotPassword(email: string) {
     const normalizedEmail = normalizeEmail(email);
     const user = await this.authRepository.findUserByEmail(normalizedEmail);
-    if (!user) {
-      throw new NotFoundError("User with this email does not exist.");
-    }
-    
+    // Same reply either way, so nobody can learn who has an account.
+    if (!user) return;
+
     // Invalidate existing tokens first by updating the password slightly, or relying on something bound to the current state.
     // However, generating a one-time token bound to the current password hash works best.
     const secret = config.jwtSecret + user.password; // Token becomes invalid immediately if password is changed
@@ -193,7 +192,9 @@ export class AuthService {
     );
     
     // Send email using EmailService
-    await this.emailService.sendMagicLink(normalizedEmail, resetToken);
+    // Not awaited: a slower or failed reply would also reveal that the account exists.
+    void this.emailService.sendMagicLink(normalizedEmail, resetToken)
+      .catch((error: unknown) => logError('Password reset email failed', error));
   }
 
   async resetPassword(token: string, newPassword?: string) {
@@ -300,6 +301,8 @@ export class AuthService {
           },
         })
       : null;
+    const codeUsed = "This referral code has already been used. Sign in instead, or ask your pharmacy for a new code.";
+    if (linkedQuizCode?.usedBy != null) throw new ConflictError(codeUsed);
     const defaultPharmacy = resolveDefaultPharmacyFromPrincipal(linkedQuizCode?.creator);
 
     const hashedPassword = await bcrypt.hash(data.password, 10);
@@ -334,6 +337,11 @@ export class AuthService {
           await this.workflows.enqueueAssessmentCompleted(linkedQuizCode.id, tx);
         return result;
       });
+      // Someone else registered with the same code at the same moment.
+      if (linkedQuizCode && linked.count === 0) {
+        await this.prisma.user.delete({ where: { id: user.id } });
+        throw new ConflictError(codeUsed);
+      }
       operationalQuizCode = await this.prisma.quizCode.findUnique({
         where: { code: data.quizCode },
         select: {

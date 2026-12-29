@@ -294,7 +294,7 @@ export class AuthController extends BaseController {
         return ResponseUtil.error(res, 'Email is required', 400);
       }
       await this.authService.forgotPassword(email);
-      return ResponseUtil.success(res, null, 'A password reset link has been sent to your email.');
+      return ResponseUtil.success(res, null, 'If this email has an account, a password reset link has been sent to it.');
     } catch (error) {
       if (error instanceof AppError) {
         return ResponseUtil.error(res, error.message, error.statusCode, error);

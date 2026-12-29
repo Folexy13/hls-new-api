@@ -471,3 +471,56 @@ test('push subscription persistence tracks opt-in status', async () => {
   await voucherService.removePushSubscription(2);
   assert.equal((await voucherService.getPushStatus(2)).subscribed, false);
 });
+
+test('DEF-0031: sales at the same moment cannot share the last unit', async () => {
+  const { state, voucherService, redemptionService } = createHarness();
+  const drug = state.supplements.find((s) => s.id === 10);
+  drug.stock = 1;
+  const sale = () => redemptionService.recordPrincipalPurchase(3, { supplementId: 10, quantity: 1, paymentMethod: 'cash' });
+  const results = await Promise.allSettled(Array.from({ length: 6 }, sale));
+  assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1);
+  for (const r of results.filter((r) => r.status === 'rejected')) assert.equal(r.reason.statusCode, 409);
+  assert.deepEqual([drug.stock, state.orders.length, state.payments.length], [0, 1, 1]);
+
+  // The same for a voucher that covers the full price: the unit goes after the first check
+  await voucherService.issueRegistrationReward(2);
+  const invite = await redemptionService.createPharmacyInvitation(2, { pharmacyName: 'Green Cross Pharmacy', pharmacyUserId: 3 });
+  await redemptionService.acceptPharmacyInvitation(3, { invitationId: invite.id });
+  Object.assign(drug, { stock: 1, price: 1000 });
+  const totals = voucherService.totals.bind(voucherService);
+  voucherService.totals = async (...args) => { drug.stock = 0; return totals(...args); };
+  await assert.rejects(redemptionService.redeem(2, { supplementId: 10, quantity: 1, voucherAmountKobo: 100000 }, 'last'), { statusCode: 409, code: 'OUT_OF_STOCK' });
+  assert.deepEqual([drug.stock, state.orders.length, state.redemptions.length], [0, 1, 0]);
+});
+
+test('DEF-0025: a redemption uses only its own database connection', async () => {
+  const { voucherService, redemptionService } = createHarness();
+  await voucherService.issueRegistrationReward(2);
+  const invite = await redemptionService.createPharmacyInvitation(2, { pharmacyName: 'Green Cross Pharmacy', pharmacyUserId: 3 });
+  await redemptionService.acceptPharmacyInvitation(3, { invitationId: invite.id });
+  const db = redemptionService.prisma;
+  // Outside the transaction every table is out of reach, as when the pool is empty
+  redemptionService.prisma = new Proxy({}, { get: (_, key) => {
+    if (key === '$transaction') return (work) => work(db);
+    throw new Error(`Second connection used for ${String(key)}`);
+  } });
+  assert.equal((await redemptionService.redeem(2, { supplementId: 10, quantity: 1, voucherAmountKobo: 100000 }, 'one')).status, 'pending_payment');
+});
+
+test('DEF-0027: an old invitation cannot take a Benfek back from the pharmacy they chose later', async () => {
+  const { state, redemptionService } = createHarness();
+  state.users.push({ ...state.users.find((u) => u.id === 3), id: 30, email: 'second@hls.ng', phone: '08099999999' });
+  const link = async (id) => {
+    const invite = await redemptionService.createPharmacyInvitation(2, { pharmacyName: 'Any', pharmacyUserId: id });
+    await redemptionService.acceptPharmacyInvitation(id, { invitationId: invite.id });
+    return invite;
+  };
+  const linked = async () => (await redemptionService.resolveLinkedPharmacy(2)).id;
+  const first = await link(3);
+  assert.equal((await redemptionService.acceptPharmacyInvitation(3, { code: first.code })).status, 'accepted'); // a repeat click is harmless
+  await link(30);
+  await assert.rejects(redemptionService.acceptPharmacyInvitation(3, { invitationId: first.id }), { statusCode: 409, message: /new invitation/ });
+  assert.equal(await linked(), 30);
+  await link(3); // a new invitation works
+  assert.equal(await linked(), 3);
+});

@@ -628,7 +628,7 @@ export class SupplementController extends BaseController {
       await this.supplementService.delete(supplementId, req.user.id);
       return ResponseUtil.success(res, null, 'Supplement deleted successfully');
     } catch (error) {
-      return ResponseUtil.error(res, error as string);
+      return ResponseUtil.fail(res, error);
     }
   }
 
